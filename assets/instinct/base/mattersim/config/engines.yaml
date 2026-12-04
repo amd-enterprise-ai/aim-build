@@ -1,0 +1,12 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Engine definitions for the MatterSim base image.
+#
+# /workspace/model is where bentofile.yaml lives; BentoML reads its `service:`
+# import string from there to find the service class. launch_bentoml.py runs
+# `bentoml serve` with CPU thread pools sized to the container's CPU limit.
+
+bentoml:
+  launch: python /workspace/model/src/launch_bentoml.py --working-dir /workspace/model

@@ -22,5 +22,4 @@ SPDX-License-Identifier: MIT
 |{{ ns.index }}|{{ item.model_name }}|docker pull {{ item.docker_info.registry_namespace }}/{{ item.repository }}:{{ item.tag }}|{{ item.hf_token }}|
 {% endfor %}
 {% endfor %}
-
 {% endfor %}

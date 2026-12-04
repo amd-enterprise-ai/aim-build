@@ -1,0 +1,38 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# jax, jaxlib and the jax ROCm plugin come from the rocm/jax base image and must
+# not be listed; the Dockerfile installs these under a constraint that holds them
+# at the base image's versions. weathernext and gdm-xarray-jax are installed from
+# pinned source archives in the Dockerfile.
+
+# Serving engine. Must stay >= 1.4.8, where bentoml.use_arguments() was added.
+bentoml==1.4.39
+# anyio and pydantic must match the AIM runtime's pins, which the base installs last.
+anyio==4.16.0
+pydantic==2.14.2
+
+# weathernext's own requirements (setup.py of the pinned commit), less
+# colabtools, which nothing imports and whose PyPI name belongs to an unrelated
+# project. xarray <= 2026.2.0 is weathernext's cap; gdm-xarray-jax needs >= 2026.1.0.
+chex==0.1.92
+dask==2026.8.0
+dinosaur-dycore==1.2.1
+dm-haiku==0.0.17
+dm-tree==0.1.10
+fiddle==0.3.1
+h5netcdf==1.8.2
+jraph==0.0.6.dev0
+matplotlib==3.10.9
+pandas==3.1.0
+pyproj==3.7.2
+rtree==1.4.1
+scipy==1.17.1
+trimesh==5.2.0
+typing_extensions==4.16.0
+xarray==2026.2.0
+xarray-tensorstore==0.3.0
+
+# Forecast files.
+netcdf4==1.7.4

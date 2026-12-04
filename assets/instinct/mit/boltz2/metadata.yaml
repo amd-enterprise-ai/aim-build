@@ -16,7 +16,12 @@ com:
       hfToken:
         required: false
       release:
-        notes: ""
+        notes: >
+          Serves Boltz-2 on ROCm with BentoML. POST /v1/inference takes a Boltz
+          input and returns the predicted structures and their confidence metrics,
+          and the affinity of one ligand when the profile runs in affinity mode.
+          The weights are not in the image; they are downloaded into the model
+          cache at startup and checked by SHA-256, or read from a staged cache.
       description:
         full: "Boltz-2 is a state-of-the-art open-source model for biomolecular structure and interaction prediction, including proteins, nucleic acids, small molecules, and modified residues."
       title: "Boltz-2"
@@ -24,8 +29,8 @@ org:
   opencontainers:
     image:
       vendor: "AMD"
-      authors: ""
+      authors: "AMD"
       licenses: "MIT"
       description: "Biomolecular structure prediction model."
-      documentation: ""
+      documentation: "https://github.com/jwohlwend/boltz"
       source: "https://github.com/amd-enterprise-ai/aim-build"

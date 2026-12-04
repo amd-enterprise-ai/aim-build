@@ -107,8 +107,8 @@ The following profiles are available for this model:
 
 |Profile| Accelerator model |Precision|Engine|Accelerator count|Metric|Type|
 |-------|-------------------|---------|------|---------|------|----|
-|vllm-mi325x-mxfp4-tp8-latency|MI325X|fp4|vllm|8|latency|unoptimized|
-|vllm-mi325x-mxfp4-tp8-throughput|MI325X|fp4|vllm|8|throughput|unoptimized|
+|vllm-mi325x-mxfp4-tp8-latency|MI325X|fp4|vllm|8|latency|optimized|
+|vllm-mi325x-mxfp4-tp8-throughput|MI325X|fp4|vllm|8|throughput|optimized|
 |vllm-mi350x-mxfp4-tp8-latency|MI350X|fp4|vllm|8|latency|optimized|
 |vllm-mi350x-mxfp4-tp8-throughput|MI350X|fp4|vllm|8|throughput|optimized|
 |vllm-mi355x-mxfp4-tp8-latency|MI355X|fp4|vllm|8|latency|optimized|
@@ -131,14 +131,7 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: Kimi K3 License, MIT.
-
-
-
 This model does not require a Hugging Face authentication.
-
-

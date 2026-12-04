@@ -4,7 +4,7 @@
 
 [project]
 name = "aim-build"
-version = "2026.24"
+version = "2026.34"
 description = "AMD Inference Microservice - Container build and configuration tools"
 readme = { file = "README.md", content-type = "text/markdown" }
 authors = [{ name = "AMD" }]
@@ -84,7 +84,7 @@ dev = [
   "requests>=2.34.2",
   # Kept at an exact version so a dev venv lints identically to the pinned
   # ruff-pre-commit hook in .pre-commit-config.yaml.
-  "ruff==0.16.8",
+  "ruff==0.17.6",
   "semver>=3,<4",
   "tomli>=2.4.1",
   "pandas==2.3.3",

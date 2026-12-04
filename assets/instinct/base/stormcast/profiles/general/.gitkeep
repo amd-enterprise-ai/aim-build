@@ -1,0 +1,6 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Exists so the shared base Dockerfile COPY of this target's general-profiles
+# directory succeeds. StormCast ships no model-free general profiles.

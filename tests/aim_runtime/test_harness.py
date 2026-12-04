@@ -17,7 +17,9 @@ import csv
 import importlib.util
 import inspect
 import json
+import logging
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -28,6 +30,7 @@ from unittest.mock import patch
 import pytest
 import requests
 
+from aim_common.object_model import Modality
 from aim_runtime.benchmarking import AIMBenchmark
 from aim_runtime.evaluation.results import EvaluationResults, TaskScore
 from aim_runtime.evaluation.settings import EvaluationSettings
@@ -40,10 +43,13 @@ from aim_runtime.harness import (
     HarnessResult,
     ModelHarness,
     failed,
+    not_declared,
     passed,
+    skipped,
 )
 from aim_runtime.harness.discovery import discover_harness, has_custom_harness
 from aim_runtime.harness.vllm_harness import VLLMHarness
+from aim_runtime.pooling import POOLING_ENDPOINTS
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -155,6 +161,36 @@ class TestDataclasses:
         assert cfg.output_format == "json"
         assert cfg.check_scopes == {CheckScope.RUNTIME, CheckScope.OFFLINE}
 
+    def test_has_feature_reads_metadata_features(self):
+        cfg = HarnessConfig(profile={"metadata": {"features": ["reasoning", "tool-calling"]}})
+        assert cfg.has_feature("reasoning") is True
+        assert cfg.has_feature("tool-calling") is True
+        assert cfg.has_feature("structured-outputs") is False
+
+    def test_has_feature_normalizes_snake_case_lookup(self):
+        cfg = HarnessConfig(profile={"metadata": {"features": ["tool-calling"]}})
+        assert cfg.has_feature("tool_calling") is True
+
+    def test_has_feature_extra_override_wins(self):
+        cfg = HarnessConfig(profile={"metadata": {"features": []}}, extra={"reasoning": True})
+        assert cfg.has_feature("reasoning") is True
+
+    @pytest.mark.parametrize("value, expected", [("false", False), ("0", False), ("true", True), ("1", True)])
+    def test_has_feature_extra_override_parses_string_booleans(self, value, expected):
+        cfg = HarnessConfig(profile={"metadata": {"features": ["reasoning"]}}, extra={"reasoning": value})
+        assert cfg.has_feature("reasoning") is expected
+
+    def test_has_capability_is_deprecated_alias(self):
+        cfg = HarnessConfig(profile={"metadata": {"features": ["reasoning"]}})
+        assert cfg.has_capability("reasoning") is True
+        assert cfg.has_capability("tool-calling") is False
+
+    def test_not_declared_is_distinct_from_plain_skip(self):
+        nd = not_declared("reasoning", "reasoning")
+        sk = skipped("engine_validation", "no validator")
+        assert nd.skipped is True and nd.skip_reason == "not_declared"
+        assert sk.skipped is True and sk.skip_reason is None
+
     def test_harness_result_to_dict(self):
         result = HarnessResult(
             success=True,
@@ -187,6 +223,35 @@ class TestDataclasses:
         assert result.checks == []
         assert result.metrics == {}
         assert result.artifacts == []
+
+    def test_harness_result_from_dict_round_trips_to_dict(self):
+        result = HarnessResult(
+            success=False,
+            summary="1/3 checks passed",
+            checks=[
+                passed("health", warnings=["slow start"]),
+                failed("smoke", "404 Not Found"),
+                CheckResult("throughput", CheckResultType.SCORE, True, 42.5, "tok/s", skipped=False, gating=False),
+            ],
+            metrics={"latency": 1.23},
+            artifacts=["/tmp/out.json"],
+        )
+
+        assert HarnessResult.from_dict(json.loads(json.dumps(result.to_dict()))) == result
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"summary": "missing success"},
+            {"success": "false", "summary": "string verdict"},
+            {"success": False, "summary": "x", "checks": ["not an object"]},
+            {"success": False, "summary": "x", "checks": [{"name": "a", "success": False}]},
+            {"success": False, "summary": "x", "checks": [{"name": "a", "result_type": "pass_fail", "success": 0}]},
+        ],
+    )
+    def test_harness_result_from_dict_rejects_malformed_payloads(self, payload):
+        with pytest.raises(ValueError):
+            HarnessResult.from_dict(payload)
 
 
 # ---------------------------------------------------------------------------
@@ -842,6 +907,27 @@ class TestVLLMHarness:
         assert result.metrics["benchmark_configs"] == [bench_config]
         assert result.metrics["configs_run"] == 1
 
+    def test_embedding_benchmark_reports_request_throughput(self):
+        bench_config = {"config_name": "embed", "success": True, "req_throughput": 123.4}
+        harness = VLLMHarness()
+        config = HarnessConfig(
+            profile={"metadata": {"features": ["embed"]}, "engine_args": {"runner": "pooling"}},
+            service_url="http://svc:8000",
+        )
+
+        with (
+            patch.object(
+                AIMBenchmark,
+                "run_benchmark_suite",
+                return_value={"overall_success": True, "benchmark_configs": [bench_config]},
+            ),
+            patch.object(VLLMHarness, "health_check", return_value=True),
+        ):
+            result = harness.benchmark(config)
+
+        assert result.checks[0].value == 123.4
+        assert result.checks[0].detail == "req_throughput=123.4"
+
     def test_benchmark_forwards_profile_engine_args(self):
         """The suite gets the profile's engine args, so it can match the served engine.
 
@@ -860,6 +946,19 @@ class TestVLLMHarness:
             harness.benchmark(config)
 
         assert mock_cls.call_args.kwargs["engine_args"] == engine_args
+
+    def test_benchmark_forwards_profile_modality(self):
+        harness = VLLMHarness()
+        config = HarnessConfig(profile={"metadata": {"features": ["rerank"]}}, service_url="http://svc:8000")
+
+        with (
+            patch("aim_runtime.benchmarking.AIMBenchmark") as mock_cls,
+            patch.object(VLLMHarness, "health_check", return_value=True),
+        ):
+            mock_cls.return_value.run_benchmark_suite.return_value = {"overall_success": True}
+            harness.benchmark(config)
+
+        assert mock_cls.call_args.kwargs["modality"] is Modality.RERANK
 
     def test_benchmark_without_output_dir_skips_export(self):
         """No output directory means no artifacts, not a crash."""
@@ -911,6 +1010,11 @@ class TestVLLMHarnessServiceValidation:
                     jit_suspected=True,
                 ),
             ),
+            "check_pooling_endpoint": mocker.patch.object(
+                vh,
+                "check_pooling_endpoint",
+                side_effect=lambda url, model_id, *, modality, timeout: passed(POOLING_ENDPOINTS[modality].check, "ok"),
+            ),
         }
         for name in (
             "check_completions_endpoint",
@@ -926,8 +1030,11 @@ class TestVLLMHarnessServiceValidation:
             stubs[name] = mocker.patch.object(vh, name, return_value=passed(check_name, "ok"))
         return stubs
 
+    # Feature tokens for the three gated capability families.
+    _ALL_FEATURES = ["tool-calling", "structured-outputs", "reasoning"]
+
     @staticmethod
-    def _config(capabilities=None, **extra):
+    def _config(features=None, **extra):
         metadata = {
             "engine": "vllm",
             "precision": "fp8",
@@ -937,8 +1044,8 @@ class TestVLLMHarnessServiceValidation:
             "metric": "latency",
             "type": "optimized",
         }
-        if capabilities:
-            metadata["capabilities"] = capabilities
+        if features:
+            metadata["features"] = list(features)
         profile = {"engine": "vllm", "metadata": metadata, "env_vars": {}, "engine_args": {}}
         return HarnessConfig(
             profile=profile,
@@ -947,20 +1054,55 @@ class TestVLLMHarnessServiceValidation:
             extra=extra,
         )
 
+    @classmethod
+    def _pooling_config(cls, modality, features=None):
+        config = cls._config(features)
+        config.profile["metadata"]["features"] = [*config.profile["metadata"].get("features", []), modality]
+        config.profile["engine_args"] = {"runner": "pooling"}
+        return config
+
     @staticmethod
     def _by_name(result):
         return {c.name: c for c in result.checks}
 
-    def test_runs_all_checks_when_every_capability_is_declared(self, stub_checks):
-        capabilities = {"tool_calling": True, "structured_outputs": True, "reasoning": True}
-
-        result = VLLMHarness().validate(self._config(capabilities))
+    def test_runs_all_checks_when_every_feature_is_declared(self, stub_checks):
+        result = VLLMHarness().validate(self._config(self._ALL_FEATURES))
 
         assert result.success
-        assert {c.name for c in result.checks} == {info.name for info in VLLMHarness.CHECKS}
-        assert not any(c.skipped for c in result.checks)
+        assert {c.name for c in result.checks} == {
+            info.name for info in VLLMHarness.CHECKS if info.applies(Modality.GENERATE)
+        }
+        assert not any(c.skipped for c in result.checks if not c.name.startswith("lora_"))
 
-    def test_undeclared_capabilities_are_skipped_not_failed(self, stub_checks):
+    def test_lora_checks_are_skipped_without_an_adapter_feature(self, stub_checks):
+        result = VLLMHarness().validate(self._config())
+
+        lora = [c for c in result.checks if c.name.startswith("lora_")]
+        assert len(lora) == 2
+        assert all(c.skipped for c in lora)
+
+    def test_lora_checks_get_whether_the_unadapted_server_is_serving(self, stub_checks, mocker):
+        from aim_runtime.harness import vllm_harness as vh
+
+        run = mocker.patch.object(vh, "run_lora_checks", return_value=[])
+        mocker.patch.object(
+            vh,
+            "check_chat_completions_endpoint",
+            return_value=failed("chat_completions_endpoint", "missing content"),
+        )
+
+        VLLMHarness().validate(self._config())
+
+        assert run.call_args.args[1] == "http://stub:8000"
+        assert run.call_args.kwargs["serving"] is False
+
+    def test_generation_profile_reports_no_pooling_checks(self, stub_checks):
+        names = {c.name for c in VLLMHarness().validate(self._config()).checks}
+
+        assert names.isdisjoint(endpoint.check for endpoint in POOLING_ENDPOINTS.values())
+        stub_checks["check_pooling_endpoint"].assert_not_called()
+
+    def test_undeclared_features_are_reported_unvalidated_not_failed(self, stub_checks):
         result = VLLMHarness().validate(self._config())
 
         checks = self._by_name(result)
@@ -974,8 +1116,90 @@ class TestVLLMHarnessServiceValidation:
             "reasoning",
         ):
             assert checks[name].skipped, f"{name} should be skipped"
+            # Distinct from an ordinary skip: explicitly unvalidated, not a pass.
+            assert checks[name].skip_reason == "not_declared", f"{name} should be marked not_declared"
         stub_checks["check_tool_invocation"].assert_not_called()
         stub_checks["check_reasoning"].assert_not_called()
+
+    @pytest.mark.parametrize("modality", [m for m in Modality if m.is_pooling], ids=str)
+    def test_pooling_profile_runs_only_its_own_endpoint_check(self, stub_checks, modality):
+        endpoint = POOLING_ENDPOINTS[modality]
+
+        result = VLLMHarness().validate(self._pooling_config(modality.value))
+
+        checks = self._by_name(result)
+        assert result.success
+        assert checks[endpoint.check].success
+        assert set(checks) == {info.name for info in VLLMHarness.CHECKS if info.applies(modality)}
+        assert "completions_endpoint" not in checks and "chat_completions_endpoint" not in checks
+        stub_checks["check_pooling_endpoint"].assert_called_once_with(
+            "http://stub:8000", "stub-model", modality=modality, timeout=300.0
+        )
+        stub_checks["check_completions_endpoint"].assert_not_called()
+
+    @pytest.mark.parametrize(("profile_modality", "expected"), [(None, Modality.GENERATE), ("embed", Modality.EMBED)])
+    def test_warmup_is_sent_for_the_profile_modality(self, stub_checks, profile_modality, expected):
+        config = self._pooling_config(profile_modality) if profile_modality else self._config()
+
+        VLLMHarness().validate(config)
+
+        assert stub_checks["run_warmup"].call_args.kwargs["modality"] is expected
+
+    def test_failing_pooling_endpoint_fails_validation(self, stub_checks):
+        stub_checks["check_pooling_endpoint"].side_effect = None
+        stub_checks["check_pooling_endpoint"].return_value = failed("embeddings_endpoint", "HTTP 500")
+
+        result = VLLMHarness().validate(self._pooling_config("embed"))
+
+        assert not result.success
+        assert not self._by_name(result)["embeddings_endpoint"].success
+        assert "embeddings_endpoint" in result.summary
+
+    def test_pooling_profile_reports_no_capability_checks(self, stub_checks):
+        names = {c.name for c in VLLMHarness().validate(self._pooling_config("rerank")).checks}
+
+        assert names.isdisjoint({"tool_invocation", "tool_avoidance", "structured_output", "reasoning"})
+        stub_checks["check_tool_invocation"].assert_not_called()
+
+    def test_pooling_profile_declaring_a_generation_feature_fails_the_schema_check(self, stub_checks):
+        config = self._pooling_config("embed", features=["tool-calling"])
+
+        result = VLLMHarness().validate(config)
+
+        schema = self._by_name(result)["profile_schema"]
+        assert not result.success
+        assert not schema.success
+        assert "apply to generation only" in schema.detail
+
+    def test_pooling_runner_without_a_task_fails_the_schema_check(self, stub_checks):
+        config = self._config()
+        config.profile["engine_args"] = {"runner": "pooling"}
+
+        result = VLLMHarness().validate(config)
+
+        schema = self._by_name(result)["profile_schema"]
+        assert not result.success
+        assert not schema.success
+        assert "must declare one of" in schema.detail
+        assert stub_checks["run_warmup"].call_args.kwargs["modality"] is Modality.GENERATE
+
+    def test_warns_when_no_validation_feature_is_declared(self, stub_checks, caplog):
+        with caplog.at_level(logging.WARNING, logger="aim_runtime.harness.vllm_harness"):
+            VLLMHarness().validate(self._config())
+
+        assert any("declares none of the" in r.getMessage() for r in caplog.records)
+
+    def test_no_warning_when_a_validation_feature_is_declared(self, stub_checks, caplog):
+        with caplog.at_level(logging.WARNING, logger="aim_runtime.harness.vllm_harness"):
+            VLLMHarness().validate(self._config(["reasoning"]))
+
+        assert not any("declares none of the" in r.getMessage() for r in caplog.records)
+
+    def test_summary_counts_unvalidated_separately(self, stub_checks):
+        result = VLLMHarness().validate(self._config())
+
+        assert result.success
+        assert "unvalidated (feature not declared)" in result.summary
 
     def test_offline_scope_skips_the_runtime_checks(self, stub_checks):
         config = self._config()
@@ -986,8 +1210,8 @@ class TestVLLMHarnessServiceValidation:
         assert "profile_schema" not in names and "engine_validation" not in names
         assert "api_health" in names
 
-    def test_capabilities_are_gated_independently(self, stub_checks):
-        result = VLLMHarness().validate(self._config({"reasoning": True}))
+    def test_features_are_gated_independently(self, stub_checks):
+        result = VLLMHarness().validate(self._config(["reasoning"]))
 
         checks = self._by_name(result)
         assert not checks["reasoning"].skipped
@@ -995,7 +1219,7 @@ class TestVLLMHarnessServiceValidation:
         assert checks["structured_output"].skipped
 
     def test_config_override_enables_a_capability(self, stub_checks):
-        """CI overrides the profile flag the same way (REASONING_ENABLED)."""
+        """CI forces a check on the same way (REASONING_ENABLED)."""
         result = VLLMHarness().validate(self._config(reasoning=True))
 
         assert not self._by_name(result)["reasoning"].skipped
@@ -1033,7 +1257,7 @@ class TestVLLMHarnessServiceValidation:
 
     def test_timeout_bounds_every_service_request(self, stub_checks):
         """--timeout governs the behavioural checks, not just readiness."""
-        config = self._config({"tool_calling": True, "structured_outputs": True, "reasoning": True})
+        config = self._config(self._ALL_FEATURES)
         config.timeout_seconds = 45
 
         VLLMHarness().validate(config)
@@ -1042,6 +1266,8 @@ class TestVLLMHarnessServiceValidation:
         for name, stub in stub_checks.items():
             if name in ("check_chat_completions_endpoint", "check_tool_avoidance"):
                 stub.assert_called_once_with("http://stub:8000", "stub-model", timeout=45.0, reasoning_enabled=True)
+            elif name == "check_pooling_endpoint":
+                stub.assert_not_called()
             elif name.startswith("check_"):
                 stub.assert_called_once_with("http://stub:8000", "stub-model", timeout=45.0)
 
@@ -1086,7 +1312,7 @@ class TestVLLMHarnessServiceValidation:
             ),
         )
 
-        result = VLLMHarness().validate(self._config({"tool_calling": True}))
+        result = VLLMHarness().validate(self._config(["tool-calling"]))
 
         assert not result.success
         stub_checks["check_completions_endpoint"].assert_not_called()
@@ -1102,7 +1328,7 @@ class TestVLLMHarnessServiceValidation:
             return_value=failed("chat_completions_endpoint", "missing content"),
         )
 
-        result = VLLMHarness().validate(self._config({"tool_calling": True}))
+        result = VLLMHarness().validate(self._config(["tool-calling"]))
 
         assert not result.success
         stub_checks["check_tool_invocation"].assert_not_called()
@@ -1116,7 +1342,7 @@ class TestVLLMHarnessServiceValidation:
             return_value=passed("tool_invocation", "ok", warnings=["Model did not call a tool"]),
         )
 
-        result = VLLMHarness().validate(self._config({"tool_calling": True}))
+        result = VLLMHarness().validate(self._config(["tool-calling"]))
 
         assert result.success
         assert "warning" in result.summary
@@ -1128,6 +1354,7 @@ class TestVLLMHarnessServiceValidation:
         reasoning = next(c for c in result.to_dict()["checks"] if c["name"] == "reasoning")
         assert reasoning["skipped"] is True
         assert reasoning["gating"] is True
+        assert reasoning["skip_reason"] == "not_declared"
         assert reasoning["warnings"] == []
 
     def test_non_gating_checks_serialize_for_ci(self, stub_checks):
@@ -1137,6 +1364,11 @@ class TestVLLMHarnessServiceValidation:
         assert by_name["warmup"]["gating"] is False
         assert by_name["profile_schema"]["gating"] is False
         assert by_name["engine_validation"]["gating"] is False
+
+    def test_declared_features_reported_in_metrics(self, stub_checks):
+        result = VLLMHarness().validate(self._config(["reasoning"]))
+
+        assert result.metrics["declared_features"] == ["reasoning"]
 
     def test_empty_check_list_reports_that_nothing_ran(self):
         """An empty run fails, and says so rather than "0 of 0 ... failed"."""
@@ -1155,8 +1387,7 @@ class TestVLLMHarnessServiceValidation:
             side_effect=AttributeError("'str' object has no attribute 'get'"),
         )
 
-        capabilities = {"tool_calling": True, "structured_outputs": True, "reasoning": True}
-        result = VLLMHarness().validate(self._config(capabilities))
+        result = VLLMHarness().validate(self._config(self._ALL_FEATURES))
 
         checks = self._by_name(result)
         assert not result.success
@@ -1164,7 +1395,7 @@ class TestVLLMHarnessServiceValidation:
         # Everything ordered after the raising check still ran and reported.
         assert checks["structured_output_nested"].success
         assert checks["reasoning"].success
-        assert {info.name for info in VLLMHarness.CHECKS} == set(checks)
+        assert {info.name for info in VLLMHarness.CHECKS if info.applies(Modality.GENERATE)} == set(checks)
 
     def test_raising_startup_phase_keeps_earlier_results(self, stub_checks, mocker):
         """An exception outside a leaf check still returns what already ran."""
@@ -1188,6 +1419,7 @@ def _profile(
     accelerator_type="gpu",
     accelerator_count=1,
     engine_args=None,
+    modality=None,
 ):
     """A resolved profile dict, shaped as the entrypoint hands one to the harness."""
     return {
@@ -1204,6 +1436,7 @@ def _profile(
             "precision": "fp16",
             "metric": "latency",
             "type": "optimized",
+            **({"features": [modality]} if modality else {}),
         },
         "port": 8000,
     }
@@ -1316,6 +1549,31 @@ class TestVLLMHarnessEvaluate:
 
         assert not any(check.gating for check in result.checks)
 
+    def test_pooling_profile_runs_the_pooling_backend_without_completion_warmup(self, stub_runner):
+        from aim_runtime.evaluation.backends.pooling import PoolingBackend
+
+        profile = _profile(
+            aim_id="org/emb-aim",
+            model_id="org/emb",
+            engine_args={"runner": "pooling", "convert": "embed", "max-model-len": 32768},
+            modality="embed",
+        )
+
+        VLLMHarness().evaluate(self._config(profile))
+
+        settings = self._settings_of(stub_runner)
+        backend = stub_runner.call_args.kwargs["backend"]
+        assert (settings.backend, settings.tasks) == ("pooling", ("stsb", "reference"))
+        assert isinstance(backend, PoolingBackend)
+        assert (backend.kind, backend.reference_model, backend.max_model_len) == ("embed", "org/emb", 32768)
+        assert stub_runner.call_args.kwargs["modality"] is Modality.EMBED
+
+    def test_generation_profile_keeps_the_default_backend(self, stub_runner):
+        VLLMHarness().evaluate(self._config())
+
+        assert stub_runner.call_args.kwargs["backend"] is None
+        assert self._settings_of(stub_runner).backend == "lm-eval"
+
     def test_failed_run_reports_its_reason_and_no_number(self, stub_runner):
         stub_runner.return_value.run_evaluation_suite.return_value = _results(failure_reason="lm_eval exited 1")
 
@@ -1338,6 +1596,22 @@ class TestVLLMHarnessEvaluate:
         assert accuracy.value is None
         assert accuracy.detail == "No task produced a score"
         assert result.metrics["accuracy"] is None
+
+    def test_a_run_that_scored_only_a_diagnostic_has_no_headline_and_fails(self, stub_runner):
+        """Agreement with a reference checks the serving; it is no accuracy, so nothing headlines."""
+        stub_runner.return_value.run_evaluation_suite.return_value = _results(
+            _score(task="reference", metric="min_cosine", metric_variant=None, value=0.99, diagnostic=True)
+        )
+
+        result = VLLMHarness().evaluate(self._config())
+
+        accuracy = self._by_name(result)["accuracy"]
+        assert not result.success
+        assert accuracy.value is None
+        assert accuracy.detail.startswith("No task produced a headline score; diagnostics: reference min_cosine: 0.99")
+        assert "without a headline score" in result.summary
+        assert result.metrics["accuracy"] is None
+        assert result.metrics["evaluation"]["tasks"][0]["diagnostic"] is True
 
     def test_absent_protocol_detail_is_left_out_of_the_check(self, stub_runner):
         """A record without a variant, sample cap or few-shot count says so by omission."""
@@ -1470,6 +1744,31 @@ class TestVLLMHarnessEvaluate:
         settings = self._settings_of(stub_runner)
         assert settings.limit == 5
         assert settings.tasks == ("mmlu", "gsm8k")
+
+    def test_the_model_images_own_settings_choose_the_tasks(self, stub_runner, tmp_path, monkeypatch):
+        from aim_runtime.evaluation import settings as evaluation_settings
+
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("tasks: [mmlu]\nlimit: 50\n")
+        monkeypatch.setattr(evaluation_settings, "IN_IMAGE_MODEL_CONFIG_PATH", str(model_file))
+
+        VLLMHarness().evaluate(self._config(limit=5))
+
+        settings = self._settings_of(stub_runner)
+        assert settings.tasks == ("mmlu",)
+        assert settings.limit == 5
+
+    def test_the_model_images_own_settings_win_over_the_profile_flag(self, stub_runner, tmp_path, monkeypatch):
+        """CI lets the model file win over the profile flag, so the image does too."""
+        from aim_runtime.evaluation import settings as evaluation_settings
+
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("backend_args:\n  trust_remote_code: false\n")
+        monkeypatch.setattr(evaluation_settings, "IN_IMAGE_MODEL_CONFIG_PATH", str(model_file))
+
+        VLLMHarness().evaluate(self._config(_profile(engine_args={"trust-remote-code": None})))
+
+        assert self._settings_of(stub_runner).backend_args["trust_remote_code"] is False
 
     def test_config_backend_args_win_over_the_profile(self, stub_runner):
         profile = _profile(engine_args={"trust-remote-code": None})
@@ -1700,3 +1999,19 @@ class TestEchoHarness:
             parsed = json.loads(serialized)
             assert isinstance(parsed["success"], bool)
             assert isinstance(parsed["summary"], str)
+
+
+def test_cli_docs_list_every_vllm_check_with_its_modality():
+    """The checks table in docs/cli.md mirrors ``VLLMHarness.CHECKS``."""
+    cli_docs = Path(__file__).resolve().parents[2] / "docs" / "cli.md"
+    rows = re.findall(r"^\| `([a-z_]+)` \| (runtime|offline) \| ([^|]+) \|", cli_docs.read_text(), re.MULTILINE)
+    documented = {name: (scope, modality.strip().strip("`")) for name, scope, modality in rows}
+
+    expected = {
+        info.name: (
+            info.scope.value,
+            "all" if info.applies_to is None else ", ".join(sorted(m.value for m in info.applies_to)),
+        )
+        for info in VLLMHarness.CHECKS
+    }
+    assert documented == expected

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from aim_common.object_model import Modality
 from aim_runtime.evaluation.backends.base import BackendInfo, EvaluationBackend, RawRun
 from aim_runtime.evaluation.results import EvaluationResults, TaskScore
 from aim_runtime.evaluation.runner import AIMEvaluation
@@ -257,7 +258,13 @@ class TestWarmup:
             "http://localhost:8000",
             "meta-llama/Llama-3.1-8B-Instruct",
             max_warmup_time=42,
+            modality=Modality.GENERATE,
         )
+
+    def test_warmup_sends_the_request_of_the_profile_modality(self, settings, warmup):
+        AIMEvaluation(settings, backend=FakeBackend(), modality=Modality.EMBED).run_evaluation_suite()
+
+        assert warmup.call_args.kwargs["modality"] is Modality.EMBED
 
     def test_a_zero_budget_skips_warmup(self, settings, warmup):
         backend = FakeBackend()

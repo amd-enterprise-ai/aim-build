@@ -220,8 +220,9 @@ profile.
 Two costs grow with the worker count: host memory, which is roughly N times the single-accelerator footprint, and
 cold start, because each worker compiles on its own first request per sequence length.
 
-**`AIM_ACCELERATOR_COUNT` must be an integer that matches the profile.** The service reads the value to size its
-worker pool and rejects `auto`.
+**`AIM_ACCELERATOR_COUNT` accepts `auto` or an integer and constrains profile selection.** The selected profile's
+`accelerator_count` sets the worker count. Set an integer when the detector may report more GPUs than the deployment
+should use.
 
 **The default MSA path calls a public third-party server.** With `use_msa_server: true`, which is the default, the
 service calls the public ColabFold server at `api.colabfold.com`. That server limits the rate per caller address, and

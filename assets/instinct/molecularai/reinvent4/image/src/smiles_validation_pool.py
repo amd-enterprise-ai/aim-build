@@ -28,6 +28,7 @@ import concurrent.futures
 import contextlib
 import logging
 import multiprocessing
+import multiprocessing.connection
 import os
 import sys
 import threading
@@ -51,6 +52,9 @@ START_TIMEOUT_SECONDS = 120.0
 #: Seconds one chunk may take. The limit is generous for a healthy worker, so this only trips
 #: on a wedged worker, which then makes the pool unusable instead of blocking the service for good.
 CHUNK_TIMEOUT_SECONDS = 120.0
+#: Seconds shutdown waits for killed workers to be reaped. Only a worker stuck in the kernel survives
+#: ``kill()``; shutdown then logs a warning and returns instead of blocking its caller.
+REAP_TIMEOUT_SECONDS = 5.0
 
 #: Environment variables emptied while the workers are spawned, so that nothing in a worker can see an accelerator.
 _ACCELERATOR_ENV = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
@@ -345,17 +349,41 @@ class ValidationPool:
             atexit.unregister(self.shutdown)
         if executor is None:
             return
-        # ``_processes`` is private, but it is the only way to reap workers that ignore the shutdown request.
+        # These CPython ProcessPoolExecutor internals are needed to stop workers that ignore the shutdown request
+        # without racing the manager thread to reap them. This lifecycle was validated on CPython 3.12; the
+        # reaping regression test exercises both attributes against a real executor.
         processes = list((getattr(executor, "_processes", None) or {}).values())
+        manager = getattr(executor, "_executor_manager_thread", None)
+        sentinels = {os.dup(process.sentinel): process for process in processes}
         executor.shutdown(wait=False, cancel_futures=True)
-        deadline = time.monotonic() + 5.0
-        for process in processes:
-            process.join(max(0.0, deadline - time.monotonic()))
-        for process in processes:
-            if process.is_alive():
-                process.terminate()
-                process.join(2.0)
-            if process.is_alive():
-                process.kill()
-                process.join(2.0)
+        remaining = dict(sentinels)
+        try:
+            for timeout, signal_name in ((5.0, "terminate"), (2.0, "kill")):
+                if not remaining:
+                    break
+                deadline = time.monotonic() + timeout
+                while remaining:
+                    ready = multiprocessing.connection.wait(
+                        list(remaining), timeout=max(0.0, deadline - time.monotonic())
+                    )
+                    for sentinel in ready:
+                        remaining.pop(sentinel, None)
+                    if not ready:
+                        break
+                for process in remaining.values():
+                    getattr(process, signal_name)()
+            deadline = time.monotonic() + REAP_TIMEOUT_SECONDS
+            if manager is not None:
+                manager.join(timeout=REAP_TIMEOUT_SECONDS)
+                unreaped = manager.is_alive()
+            else:
+                for process in processes:
+                    process.join(timeout=max(0.0, deadline - time.monotonic()))
+                unreaped = any(process.is_alive() for process in processes)
+        finally:
+            for sentinel in sentinels:
+                os.close(sentinel)
+        if unreaped:
+            logger.warning("validation pool workers were not reaped within %.0f s of kill", REAP_TIMEOUT_SECONDS)
+            return
         logger.info("validation pool stopped")

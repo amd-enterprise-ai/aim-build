@@ -29,9 +29,13 @@ from collections.abc import Mapping
 #: a score stays attributable to the tool that produced it.
 BACKEND_LM_EVAL = "lm-eval"
 
-#: Backends that may be named in settings. One entry today; a second backend
-#: replaces this check with registry dispatch.
-SUPPORTED_BACKENDS = frozenset({BACKEND_LM_EVAL})
+#: Backend slug for pooling models (embed, classify, token_classify), which serve
+#: no completions endpoint for lm-eval to drive. The harness selects it from the
+#: profile's engine args rather than from settings.
+BACKEND_POOLING = "pooling"
+
+#: Backends that may be named in settings.
+SUPPORTED_BACKENDS = frozenset({BACKEND_LM_EVAL, BACKEND_POOLING})
 
 #: Command that runs the lm-eval backend. A bare name resolves on ``PATH``, which
 #: is what a dev environment with the ``evaluation`` extra installed provides.
@@ -290,12 +294,55 @@ DATASET_ENV_VARS = ("HF_TOKEN", "HF_HOME", "HF_DATASETS_CACHE")
 
 
 # --------------------------------------------------------------------------- #
+# Pooling backend
+# --------------------------------------------------------------------------- #
+
+#: Agreement with an HF Transformers FP32 reference on a fixed input set. Catches
+#: serving bugs (rope scaling, pooling, truncation) that a task score can hide.
+POOLING_TASK_REFERENCE = "reference"
+#: STSBenchmark test split, cosine Spearman of embeddings (an MTEB task).
+POOLING_TASK_STSB = "stsb"
+#: MMLU-Pro questions labelled with their subject category; applies only to a
+#: classifier whose labels are exactly MMLU-Pro's 14 categories.
+POOLING_TASK_MMLU_PRO_CATEGORY = "mmlu_pro_category"
+#: LettuceDetect prose + code hallucination test splits, character span F1.
+POOLING_TASK_LETTUCEDETECT = "lettucedetect"
+
+#: Results document the pooling backend writes under the output directory.
+POOLING_DOCUMENT_FILENAME = "pooling_results.json"
+
+#: Inputs per served request for the batched endpoints (/v1/embeddings, /classify).
+POOLING_REQUEST_BATCH_SIZE = 32
+
+#: Longest reference input. The reference runs eager attention, whose memory grows
+#: with the square of the length, beside the served model on the same device.
+POOLING_REFERENCE_MAX_TOKENS = 8192
+
+#: Probability above which a token counts as hallucinated, as the Vela Halu
+#: operating point defines it (strictly greater).
+POOLING_TOKEN_THRESHOLD = 0.5
+
+#: Seed for the shuffle applied before ``limit`` on datasets stored grouped by label.
+POOLING_SAMPLE_SEED = 0
+
+
+# --------------------------------------------------------------------------- #
 # Shipped defaults
 # --------------------------------------------------------------------------- #
 
 #: Default settings file, shipped beside this module so an image can evaluate
 #: with no arguments. Mirrors how ``AIMBenchmark`` finds ``benchmark-config.yaml``.
 DEFAULT_CONFIG_FILENAME = "evaluation-config.yaml"
+
+#: A model's own settings file, beside its ``config.yaml`` in
+#: ``assets/<family>/<org>/<model>/``, with the schema of the shipped file. It
+#: names what to evaluate the model on (tasks, gen_kwargs, backend_args) when the
+#: shipped defaults do not fit it, and is layered over them.
+MODEL_CONFIG_FILENAME = "evaluation-config.yaml"
+
+#: Where ``docker/Dockerfile.aim`` puts the model's settings file in a model
+#: image. Base images have none.
+IN_IMAGE_MODEL_CONFIG_PATH = "/workspace/aim-runtime/model/evaluation-config.yaml"
 
 
 def lm_eval_preferred_variant() -> str:

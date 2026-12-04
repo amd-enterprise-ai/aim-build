@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from aim_common import DownloadFilter
-from aim_runtime.model_cache_resolver import ModelCacheResolver
 from aim_runtime.model_storage import (
     HuggingFaceStorageBackend,
     ModelStorageBackend,
@@ -179,24 +178,6 @@ class TestHuggingFaceStorageBackend:
         else:
             assert captured["local_dir"] == "/tmp/cache/meta-llama/Llama-3.1-8B-Instruct"
             assert "cache_dir" not in captured
-
-    def test_local_download_marks_completion(self, backend, hf_hub_stub, tmp_path):
-        download_filter = DownloadFilter(exclude=["*.bin"])
-
-        def mock_snapshot_download(**kwargs):
-            local_dir = kwargs["local_dir"]
-            return local_dir
-
-        hf_hub_stub.snapshot_download = mock_snapshot_download
-
-        backend.download(
-            "meta-llama/Llama-3.1-8B-Instruct",
-            str(tmp_path),
-            download_filter=download_filter,
-        )
-
-        resolver = ModelCacheResolver(str(tmp_path))
-        assert resolver.check_local_dir_exists("meta-llama/Llama-3.1-8B-Instruct", download_filter) is True
 
     def test_download_failure(self, backend, hf_hub_stub):
         """Test download failure handling."""

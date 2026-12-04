@@ -46,6 +46,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from aim_common.object_model import Modality
 from aim_runtime.evaluation.backends.base import EvaluationBackend, RawRun
 from aim_runtime.evaluation.backends.lm_eval import LmEvalBackend
 from aim_runtime.evaluation.config import (
@@ -72,6 +73,7 @@ class AIMEvaluation:
         settings: EvaluationSettings,
         backend: EvaluationBackend | None = None,
         max_warmup_time: float = MAX_WARMUP_TIME_DEFAULT,
+        modality: Modality = Modality.GENERATE,
     ) -> None:
         """
         Args:
@@ -82,10 +84,13 @@ class AIMEvaluation:
                 exists, which is why nothing else reads that field yet.
             max_warmup_time: Ceiling for the first-inference warmup. ``0``
                 skips warmup, which is the only way to opt out of a phase.
+            modality: The served profile's modality (its pooling-task feature token), whose request
+                the warmup sends.
         """
         self.settings = settings
         self.backend = backend or LmEvalBackend()
         self.max_warmup_time = max_warmup_time
+        self.modality = modality
 
     def run_evaluation_suite(self) -> EvaluationResults:
         """Run every phase and return the results, failure included.
@@ -166,6 +171,7 @@ class AIMEvaluation:
                 self.settings.service_url,
                 self.settings.model,
                 max_warmup_time=self.max_warmup_time,
+                modality=self.modality,
             )
         except Exception:
             # Advisory means advisory: the evaluation is still worth attempting,

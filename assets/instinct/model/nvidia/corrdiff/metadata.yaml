@@ -1,0 +1,62 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "CorrDiff Generative Downscaling Model (CorrDiff-Taiwan)"
+      model:
+        canonicalName: "nvidia/corrdiff"
+        publisher: "NVIDIA"
+        source: "https://huggingface.co/nvidia/corrdiff-era5-hrrr"
+        tags:
+          - "weather-forecasting"
+          - "generative-downscaling"
+          - "atmospheric"
+          - "diffusion"
+          - "ensemble"
+        variants:
+          - "nvidia/corrdiff"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves the CorrDiff-Taiwan checkpoints, diffusion.mdlus and
+          regression.mdlus from the NGC package
+          nvidia/modulus/corrdiff_inference_package version 1, with earth2studio
+          0.16.0 on ROCm. The checkpoints (640 MB) are not in the image; startup
+          reads only them out of the NGC package into the model cache, or from
+          CORRDIFF_WEIGHTS_DIR. The package's sample dataset is never downloaded;
+          the output grid and normalization statistics are derived from public
+          ERA5 and Central Weather Administration data instead. POST
+          /v1/inference takes the 12-variable coarse state on
+          the 36 by 40 latitude-longitude grid over Taiwan, inline as
+          input_netcdf_b64, with the ensemble size (up to 16), and writes a NetCDF
+          of mrr, t2m, u10m and v10m on the 448 by 448 output grid, one map per
+          member. One request is served at a time. For testing, the image holds
+          NOAA GFS data for 2026-09-22T00, attributed in /workspace/NOTICE.md;
+          aim-runtime evaluate scores the surface RMSE of the ensemble mean
+          against the GFS analysis on the output grid. The single profile
+          is of type optimized and selected automatically. It sets
+          CORRDIFF_NUMBER_OF_STEPS=8, CORRDIFF_SOLVER=euler and
+          CORRDIFF_NUM_SAMPLES=2, the engine defaults.
+      description:
+        full: >
+          CorrDiff is NVIDIA's generative (diffusion) super-resolution / downscaling
+          weather model shipped via earth2studio (diagnostic dx). The
+          CorrDiff-Taiwan checkpoint maps a 12-variable coarse regular lat/lon state
+          to a 4-variable high-resolution field (mrr, t2m, u10m, v10m) on a 448x448
+          curvilinear grid, drawing an ensemble of stochastic posterior samples
+          along a sample axis. Diagnostic: one instantaneous map per sample, so
+          forecast_steps is ignored. Served over HTTP; the build smoke runs on
+          synthetic input via the model's low-level diffusion forward.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: ""
+      licenses: "Apache-2.0"
+      description: "CorrDiff generative-downscaling diffusion weather model (earth2studio)."
+      documentation: ""
+      source: "https://github.com/amd-enterprise-ai/aim-build"

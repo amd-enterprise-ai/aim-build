@@ -31,12 +31,12 @@ mkdir -p /path/to/model-cache
 
 docker run \
   -e AIM_ID=openfold/openfold3 \
-  -e AIM_PROFILE_ID=bentoml-mi300x-fp16-tp1-latency \
+  -e AIM_PROFILE_ID=bentoml-mi250x-fp16-tp1-latency \
   -v /path/to/model-cache:/workspace/model-cache \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0
 ```
 
 ### 1.2 Customizing deployment with environment variables
@@ -46,7 +46,7 @@ Customize your deployment with optional environment variables:
 ```bash
 docker run \
   -e AIM_ID=openfold/openfold3 \
-  -e AIM_PROFILE_ID=bentoml-mi300x-fp16-tp1-latency \
+  -e AIM_PROFILE_ID=bentoml-mi250x-fp16-tp1-latency \
   -e AIM_CACHE_PATH=/workspace/model-cache \
   -e AIM_LOG_LEVEL=INFO \
   -e AIM_PORT=8080 \
@@ -54,7 +54,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8080:8080 \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0
 ```
 
 Without `AIM_PROFILE_ID`, the runtime selects a profile from the detected hardware.
@@ -74,13 +74,13 @@ If the cache must be at a different path, set `AIM_CACHE_PATH` and mount the vol
 ```bash
 docker run \
   -e AIM_ID=openfold/openfold3 \
-  -e AIM_PROFILE_ID=bentoml-mi300x-fp16-tp1-latency \
+  -e AIM_PROFILE_ID=bentoml-mi250x-fp16-tp1-latency \
   -e AIM_CACHE_PATH=/mnt/aim-cache \
   -v /path/to/model-cache:/mnt/aim-cache \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0
 ```
 
 The first start is slower than later starts, because it downloads the weights. Size the volume for the model
@@ -114,13 +114,13 @@ spec:
     spec:
       containers:
         - name: minimal-aim-deployment
-          image: amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0
+          image: amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0
           imagePullPolicy: Always
           env:
             - name: AIM_ID
               value: "openfold/openfold3"
             - name: AIM_PROFILE_ID
-              value: "bentoml-mi300x-fp16-tp1-latency"
+              value: "bentoml-mi250x-fp16-tp1-latency"
             - name: AIM_CACHE_PATH
               value: "/workspace/model-cache"
             - name: AIM_LOG_LEVEL_ROOT
@@ -476,8 +476,9 @@ profile.
 Two costs grow with the worker count: host memory, which is roughly N times the single-accelerator footprint, and
 cold start, because each worker compiles on its own first request per sequence length.
 
-**`AIM_ACCELERATOR_COUNT` must be an integer that matches the profile.** The service reads the value to size its
-worker pool and rejects `auto`.
+**`AIM_ACCELERATOR_COUNT` accepts `auto` or an integer and constrains profile selection.** The selected profile's
+`accelerator_count` sets the worker count. Set an integer when the detector may report more GPUs than the deployment
+should use.
 
 **The default MSA path calls a public third-party server.** With `use_msa_server: true`, which is the default, the
 service calls the public ColabFold server at `api.colabfold.com`. That server limits the rate per caller address, and
@@ -520,7 +521,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0
 ```
 
 Section 1.1 describes how the runtime uses `AIM_PROFILE_ID`. If the profile uses a different number of accelerators
@@ -534,7 +535,7 @@ A general help command is available as follows:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0 \
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0 \
   --help
 ```
 
@@ -542,7 +543,7 @@ A help command for specific subcommands is also available:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0 \
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0 \
   <subcommand> --help
 ```
 
@@ -552,12 +553,12 @@ docker run \
 docker run \
   -e AIM_LOG_LEVEL=DEBUG \
   -e AIM_ID=openfold/openfold3 \
-  -e AIM_PROFILE_ID=bentoml-mi300x-fp16-tp1-latency \
+  -e AIM_PROFILE_ID=bentoml-mi250x-fp16-tp1-latency \
   -v /path/to/model-cache:/workspace/model-cache \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0
 ```
 
 ### 6.3 Checking profile selection results
@@ -570,7 +571,7 @@ docker run \
   -e AIM_ACCELERATOR_COUNT=1 \
   -e AIM_PRECISION=fp16 \
   -e AIM_ACCELERATOR_MODEL=MI300X \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0 \
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0 \
   dry-run
 ```
 
@@ -578,7 +579,7 @@ docker run \
 
 ```bash
 docker run \
-  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.14.0 \
+  amdenterpriseai/aim-instinct-model-openfold-openfold3:2026.26.0 \
   list-profiles
 ```
 

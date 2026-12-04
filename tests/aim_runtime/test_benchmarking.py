@@ -19,8 +19,11 @@ from unittest.mock import patch
 import pytest
 import yaml
 
+from aim_common.object_model import Modality
 from aim_runtime import benchmarking
+from aim_runtime.benchmark_suites import select_benchmark_suite
 from aim_runtime.benchmarking import AIMBenchmark
+from aim_runtime.pooling import POOLING_ENDPOINTS
 from aim_runtime.utils import read_yaml
 
 PACKAGED_CONFIG_PATH = Path(benchmarking.__file__).parent / "benchmark-config.yaml"
@@ -88,12 +91,13 @@ def _no_ambient_benchmark_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def build_command(settings=None, engine_args=None, extra_args=None):
+def build_command(settings=None, engine_args=None, extra_args=None, modality=Modality.GENERATE):
     """Return the argv AIMBenchmark would run for a single configuration."""
     benchmark = AIMBenchmark.__new__(AIMBenchmark)
     benchmark.config = {"settings": {"service_host": "localhost", "service_port": 8000, **(settings or {})}}
     benchmark._engine_args = engine_args or {}
     benchmark._engine_args_resolved = True
+    benchmark.modality = modality
 
     with (
         patch.dict("os.environ", {"VLLM_BENCH_EXTRA_ARGS": extra_args} if extra_args else {}),
@@ -231,6 +235,55 @@ class TestExtraArgs:
         assert cmd[-1] == "--trust-remote-code"
 
 
+class TestPoolingBenchmark:
+    @pytest.mark.parametrize("modality", [m for m in Modality if m.is_pooling], ids=str)
+    def test_pooling_profile_uses_its_registered_client(self, modality):
+        endpoint = POOLING_ENDPOINTS[modality]
+
+        cmd = build_command(modality=modality)
+
+        assert flag_value(cmd, "--backend") == endpoint.bench_backend
+        assert flag_value(cmd, "--endpoint") == endpoint.bench_endpoint
+        assert flag_value(cmd, "--percentile-metrics") == "e2el"
+        assert "--random-output-len" not in cmd
+        assert "--ignore-eos" not in cmd
+
+    def test_pooling_percentile_metrics_are_configurable(self):
+        cmd = build_command(settings={"pooling_percentile_metrics": "e2el,ttft"}, modality=Modality.EMBED)
+
+        assert flag_value(cmd, "--percentile-metrics") == "e2el,ttft"
+
+    def test_generation_profile_keeps_generation_flags(self):
+        cmd = build_command(engine_args={"runner": "generate"})
+
+        assert "--backend" not in cmd
+        assert flag_value(cmd, "--random-output-len") == "256"
+        assert "--ignore-eos" in cmd
+
+    def test_pooling_runner_alone_does_not_select_a_pooling_client(self):
+        """The modality comes from the profile metadata, not from the engine args."""
+        cmd = build_command(engine_args={"runner": "pooling", "convert": "embed"})
+
+        assert "--backend" not in cmd
+
+    def test_rerank_profile_gets_rerank_pairs_under_the_packaged_settings(self):
+        """The packaged settings name the generation dataset, which has no query/document pairs."""
+        packaged = read_yaml(PACKAGED_CONFIG_PATH)["settings"]
+
+        cmd = build_command(settings=packaged, modality=Modality.RERANK)
+
+        assert packaged["dataset_name"] == "random"
+        assert flag_value(cmd, "--dataset-name") == "random-rerank"
+
+    def test_rerank_profile_keeps_any_other_configured_dataset(self):
+        cmd = build_command(settings={"dataset_name": "custom"}, modality=Modality.RERANK)
+
+        assert flag_value(cmd, "--dataset-name") == "custom"
+
+    def test_embedding_profile_keeps_the_random_dataset(self):
+        assert flag_value(build_command(modality=Modality.EMBED), "--dataset-name") == "random"
+
+
 class TestSettingsValidatedAtConstruction:
     """A malformed setting fails before the service is probed, not mid-sweep."""
 
@@ -262,6 +315,96 @@ class TestSettingsValidatedAtConstruction:
         benchmark = self._construct(tmp_path, {"trust_remote_code": None})
 
         assert benchmark._num_warmups(benchmark.config["settings"]) == 5
+
+
+class TestPoolingSuite:
+    """Pooling profiles get the pooling suite, capped at the profile's max-model-len."""
+
+    SUITES = {
+        "suite_selection": [{"suite": "pooling", "match": {"modality": ["embed", "token-classify"]}}],
+        "active_config": "generation",
+        "config_suites": {
+            "generation": [[256, 256, 8, 80]],
+            "pooling": [[256, 0, 1, 50], [8192, 0, 8, 160], [32768, 0, 64, 640]],
+        },
+    }
+
+    @staticmethod
+    def _construct(tmp_path, engine_args, suites=None, modality=Modality.EMBED):
+        config_path = tmp_path / "benchmark-config.yaml"
+        config_path.write_text(yaml.safe_dump(suites or TestPoolingSuite.SUITES), encoding="utf-8")
+        return AIMBenchmark(
+            service_url="http://localhost:8000",
+            config_file=str(config_path),
+            engine_args=engine_args,
+            modality=modality,
+        )
+
+    @staticmethod
+    def _input_lens(benchmark):
+        return [config["input_seq_len"] for config in benchmark.config["benchmark_configs"]]
+
+    def test_pooling_profile_uses_the_pooling_suite(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ACTIVE_SUITE", raising=False)
+        benchmark = self._construct(tmp_path, {"runner": "pooling", "convert": "embed", "max-model-len": 32768})
+
+        assert self._input_lens(benchmark) == [256, 8192, 32768]
+        assert benchmark.config["benchmark_configs"][0]["name"] == "isl256_osl0_conc1_np50"
+
+    def test_configs_above_max_model_len_are_dropped(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ACTIVE_SUITE", raising=False)
+        engine_args = {"runner": "pooling", "max_model_len": 8192}
+
+        assert self._input_lens(self._construct(tmp_path, engine_args, modality=Modality.TOKEN_CLASSIFY)) == [
+            256,
+            8192,
+        ]
+
+    def test_active_suite_overrides_the_pooling_suite(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ACTIVE_SUITE", "generation")
+        benchmark = self._construct(tmp_path, {"runner": "pooling", "convert": "embed", "max-model-len": 32768})
+
+        assert self._input_lens(benchmark) == [256]
+
+    def test_generation_profile_keeps_the_generation_suite(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ACTIVE_SUITE", raising=False)
+        benchmark = self._construct(tmp_path, {"runner": "generate", "max-model-len": 1024}, modality=Modality.GENERATE)
+
+        assert self._input_lens(benchmark) == [256]
+
+    def test_the_pooling_rule_outranks_the_accelerator_rules(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ACTIVE_SUITE", raising=False)
+        suites = {
+            **self.SUITES,
+            "suite_selection": [
+                *self.SUITES["suite_selection"],
+                {"suite": "generation", "match": {"accelerator_type": "gpu"}},
+            ],
+        }
+        benchmark = self._construct(tmp_path, {"runner": "pooling", "convert": "embed", "max-model-len": 32768}, suites)
+
+        assert self._input_lens(benchmark) == [256, 8192, 32768]
+
+    @pytest.mark.parametrize(
+        ("modality", "expected"), [("embed", "pooling"), ("rerank", "pooling"), ("generate", None), (None, None)]
+    )
+    def test_a_modality_rule_matches_only_its_modalities(self, modality, expected):
+        """A caller that does not pass the modality neither matches nor trips the rule."""
+        rules = [{"suite": "pooling", "match": {"modality": ["embed", "rerank"]}}]
+
+        assert select_benchmark_suite(rules, accelerator_type="gpu", accelerator_count=1, modality=modality) == expected
+
+    def test_packaged_pooling_suite_has_no_output_tokens(self, monkeypatch):
+        monkeypatch.delenv("ACTIVE_SUITE", raising=False)
+        benchmark = AIMBenchmark(
+            service_url="http://localhost:8000",
+            engine_args={"runner": "pooling", "max-model-len": 32768},
+            modality=Modality.CLASSIFY,
+        )
+
+        configs = benchmark.config["benchmark_configs"]
+        assert sorted({config["input_seq_len"] for config in configs}) == [256, 1024, 8192, 32768]
+        assert {config["output_seq_len"] for config in configs} == {0}
 
 
 class TestEngineArgsResolution:
@@ -365,6 +508,11 @@ class TestSuiteSelection:
     def test_no_match_anywhere_falls_back_to_active_config(self, tmp_path):
         assert self._selected_suite(tmp_path, AIM_ACCELERATOR_TYPE="gpu") == "fallback"
 
+    def test_an_unknown_suite_is_rejected_rather_than_silently_defaulted(self, tmp_path):
+        """CI forces the suite it resolved; an image that lacks it must fail, not measure another."""
+        with pytest.raises(ValueError, match="not found in config_suites"):
+            self._selected_suite(tmp_path, ACTIVE_SUITE="no_such_suite")
+
 
 class TestPackagedSuites:
     """The shipped benchmark-config.yaml, whose suites are hand-written tuples."""
@@ -439,6 +587,23 @@ class TestPackagedSuites:
             [32768, 1024, 32, 320],
         ]
 
+    def test_the_8k_60k_128k_suite_matches_the_oob_sweep(self, packaged_config):
+        """Prompt counts on this sweep do not scale as 10× concurrency, so a rewritten row is a different workload."""
+        assert packaged_config["config_suites"]["8k-60k-128k"] == [
+            [8192, 1024, 4, 32],
+            [8192, 1024, 8, 64],
+            [8192, 1024, 16, 96],
+            [8192, 1024, 32, 128],
+            [8192, 1024, 64, 256],
+            [8192, 1024, 128, 384],
+            [8192, 1024, 256, 768],
+            [60000, 600, 4, 32],
+            [60000, 600, 16, 96],
+            [60000, 600, 64, 256],
+            [128000, 1024, 4, 32],
+            [128000, 1024, 16, 96],
+        ]
+
 
 class TestLegacyCountSuiteMap:
     """``accelerator_count_suite_map``, the schema that preceded ``suite_selection``.
@@ -503,7 +668,7 @@ class TestLegacyCountSuiteMap:
         assert self._selected_suite(tmp_path) == "fallback"
 
     def test_the_legacy_key_is_reported_as_deprecated(self, tmp_path, caplog):
-        with caplog.at_level("WARNING", logger="aim_runtime.benchmarking"):
+        with caplog.at_level("WARNING", logger="aim_runtime.benchmark_suites"):
             self._selected_suite(tmp_path, AIM_PROFILE_ID="vllm-mi300x-fp8-tp2-throughput")
 
         assert "accelerator_count_suite_map' is deprecated" in caplog.text
@@ -517,7 +682,7 @@ class TestLegacyCountSuiteMap:
         config_path = tmp_path / "modern-config.yaml"
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
-        with caplog.at_level("WARNING", logger="aim_runtime.benchmarking"):
+        with caplog.at_level("WARNING", logger="aim_runtime.benchmark_suites"):
             with patch.dict("os.environ", {"AIM_PROFILE_ID": "vllm-mi300x-fp8-tp2-throughput"}):
                 AIMBenchmark(service_url="http://localhost:8000", config_file=str(config_path))
 

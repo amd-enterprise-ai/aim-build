@@ -323,7 +323,7 @@ class AssetManager(ABC):
         return result
 
     @abstractmethod
-    def get_yamls(self, canonical_name: Optional[CanonicalName] = None) -> List[Path]:
+    def get_yamls(self, canonical_name: Optional[CanonicalName] = None, **kwargs: Any) -> List[Path]:
         pass
 
     def get_descriptors(
@@ -493,7 +493,7 @@ class AssetManager(ABC):
 
 class DefaultAssetManager(AssetManager):
 
-    def get_yamls(self, canonical_name: Optional[CanonicalName] = None) -> List[Path]:
+    def get_yamls(self, canonical_name: Optional[CanonicalName] = None, **kwargs: Any) -> List[Path]:
         raise NotImplementedError()
 
 

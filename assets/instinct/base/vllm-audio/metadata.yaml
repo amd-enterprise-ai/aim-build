@@ -1,0 +1,41 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Describes the base image itself, not any one model. licenses lists the licences of
+# the audio components this base adds (requirements.txt and build-media.sh), and
+# description.full maps those components to their licences. Update both when either
+# file changes a component.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT, LGPL-2.1-or-later, LGPL-2.1-only, LGPL-2.0-or-later, BSD-3-Clause, Apache-2.0"
+      description: "AIM base for speech and audio-input models: vLLM for Instinct with the packages of vllm[audio], FFmpeg, PyAV and torchcodec."
+      documentation: "https://github.com/amd-enterprise-ai/aim-build"
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — vLLM with audio input"
+      release:
+        notes: >
+          First release. Adds the packages of vLLM's audio extra and the AIM
+          runtime to the vendor vLLM ROCm image. Adds FFmpeg 8.1.2 built from
+          source, with PyAV and torchcodec built against it.
+      description:
+        full: >
+          Generic vLLM image for speech and audio-input models, selected at
+          runtime with AIM_MODEL_ID, on the vendor vLLM ROCm image. It mirrors
+          vLLM's audio extra, vllm[audio]: it installs the same packages (av,
+          scipy, soundfile, soxr and mistral_common[audio]) at the versions in
+          requirements.txt, listed directly rather than as vllm[audio] so that
+          pip keeps the image's ROCm build of vLLM. The one difference is that av
+          is built from source against FFmpeg instead of installed as a PyPI
+          wheel. Audio package licences are PyAV 18.1.0 (BSD-3-Clause), torchcodec
+          0.10.0 (BSD-3-Clause), SciPy (BSD-3-Clause), SoundFile 0.14.0
+          (BSD-3-Clause), soxr 1.1.0 (LGPL-2.1-or-later), and mistral-common
+          1.13.0 (Apache-2.0). Media library licences are FFmpeg 8.1.2
+          (LGPL-2.1-or-later), libsndfile (LGPL-2.1-or-later), libmp3lame
+          (LGPL-2.0-or-later), and libmpg123 (LGPL-2.1-only).

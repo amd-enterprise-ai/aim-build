@@ -1,0 +1,18 @@
+{
+  "init_time": "2026-09-20T12:00:00",
+  "truth": "hrrr_analysis_tplus1h",
+  "forecast_steps": 1,
+  "lead": "1h",
+  "metrics": {
+    "t2m_rmse": 0.8323,
+    "u10m_rmse": 1.0795,
+    "v10m_rmse": 1.1166,
+    "msl_rmse": 68.6768
+  },
+  "abs_tolerance": {
+    "t2m_rmse": 0.25,
+    "u10m_rmse": 0.30,
+    "v10m_rmse": 0.30,
+    "msl_rmse": 20.0
+  }
+}

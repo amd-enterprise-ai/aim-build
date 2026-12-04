@@ -3,9 +3,11 @@
 # SPDX-License-Identifier: MIT
 
 import logging
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from aim_utils.asset_lint import cli, find_unpinned_pyproject_dependencies, find_unpinned_requirements
@@ -169,10 +171,96 @@ def test_python_same_line_trailing_comment_is_caught(runner, asset_tree):
 
 
 def test_python_hash_inside_triple_quoted_string_is_not_a_comment(runner, asset_tree):
-    """A '#' inside a docstring is text, not a comment, and must not be flagged."""
+    """A '#' inside a string is text, not a comment, and must not be flagged."""
     harness = asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py"
-    harness.write_text('"""\nSee ticket # PROJECT-1046 in the upstream repo for context.\n"""\n')
+    harness.write_text('NOTE = """\nSee ticket # PROJECT-1046 in the upstream repo for context.\n"""\n')
     assert invoke(runner, "check-internal-comments", asset_tree).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '"""Module docstring citing ADR-0009."""\n',
+        'class Widget:\n    """Per REFM-1299 this class exists."""\n',
+        'def run():\n    """Do the work.\n\n    Tracked in EAI-9822.\n    """\n',
+        'async def run():\n    """Blocked on PROJECT-1046."""\n',
+    ],
+)
+def test_internal_references_in_python_docstrings_are_rejected(runner, asset_tree, source):
+    (asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py").write_text(source)
+    assert invoke(runner, "check-internal-comments", asset_tree).exit_code == 1
+
+
+def test_docstring_finding_reports_the_line_inside_the_docstring(runner, asset_tree, caplog):
+    harness = asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py"
+    harness.write_text('"""Summary.\n\nSee ADR-0009 for the contract.\n"""\n')
+    with caplog.at_level(logging.ERROR):
+        invoke(runner, "check-internal-comments", asset_tree)
+    assert "harness.py:3:" in caplog.text
+
+
+def test_clean_docstrings_and_non_docstring_strings_pass(runner, asset_tree):
+    """Only docstrings are scanned: a keyword in a message or a data string is not flagged."""
+    harness = asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py"
+    harness.write_text(
+        '"""Serve the widget."""\nMESSAGE = "see ADR-0009 and REFM-1299"\n\n\ndef run():\n    """Run it."""\n'
+    )
+    assert invoke(runner, "check-internal-comments", asset_tree).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "comment,flagged",
+    [
+        ("# per ADR-0009", True),
+        ("# see REFM-1299", True),
+        ("# tracked in EAI-9822", True),
+        ("# adr-12", True),
+        ("# NOTADR is a word", False),
+        ("# REFMT is a word", False),
+        ("# EAIOS is a word", False),
+        ("# quadrature", False),
+    ],
+)
+def test_internal_reference_pattern_matches_whole_words(runner, asset_tree, comment, flagged):
+    """The internal-reference alternation is grouped, so it only matches the standalone tokens."""
+    (asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py").write_text(f"{comment}\n")
+    assert (invoke(runner, "check-internal-comments", asset_tree).exit_code == 1) is flagged
+
+
+@pytest.mark.parametrize(
+    "line,flagged",
+    [
+        ("# checked against these SHA-256 digests", False),
+        ("# an HTTP-500 in the sweep", False),
+        ("# the CWA radar composite (O-A0059-001)", True),
+        ("# ISO-8601 timestamps", False),
+        ("# ISO-8601 timestamps, tracked in EAI-9822", True),
+        ("# SHA-256 digests, tracked in EAI-9822", True),
+        ("# SHA-256 and PROJECT-1046", True),
+        ("# blocked on OTHERPROJECT-9876", True),
+    ],
+)
+def test_technical_identifiers_are_not_ticket_keys(runner, asset_tree, line, flagged):
+    """Hash and protocol identifiers look like a ticket key but are not; a real key next to one is still found."""
+    harness = asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py"
+    harness.write_text(f"{line}\n")
+    assert (invoke(runner, "check-internal-comments", asset_tree).exit_code == 1) is flagged
+    harness.write_text(f'"""Summary.\n\n{line[2:]}\n"""\n')
+    assert (invoke(runner, "check-internal-comments", asset_tree).exit_code == 1) is flagged
+
+
+def test_python_hook_covers_engine_and_base_sources():
+    """The check-internal-comments-py hook must match engine and base sources, which have no image/ directory."""
+    repo_root = Path(__file__).resolve().parents[2]
+    config = yaml.safe_load((repo_root / ".pre-commit-config.yaml").read_text())
+    hooks = [hook for repo in config["repos"] for hook in repo.get("hooks", [])]
+    pattern = re.compile(next(hook["files"] for hook in hooks if hook["id"] == "check-internal-comments-py"))
+    sources = sorted(path.relative_to(repo_root).as_posix() for path in (repo_root / "assets").glob("**/src/**/*.py"))
+    assert sources, "no asset source files found under assets/**/src"
+    for covered in (*sources, "src/aim_runtime/harness/lora_checks.py", "tests/aim_utils/test_asset_lint.py"):
+        assert pattern.match(covered), covered
+    for not_covered in ("assets/instinct/acme/widget/profiles/profile.yaml", "docs/example.py"):
+        assert not pattern.match(not_covered), not_covered
 
 
 @pytest.mark.parametrize(
@@ -253,3 +341,18 @@ def test_findings_cite_the_conventions_doc(runner, asset_tree, caplog):
         invoke(runner, "check-placeholders", asset_tree)
     assert "ci/docs/aim_conventions.md" in caplog.text
     assert "bad.yaml:1" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "source,expected_line",
+    [
+        ('"""Summary \\\ncontinued.\n\nADR-0009 here.\n"""\n', 4),
+        ('"""Summary.\\n\\nfirst line\nADR-0009 here.\n"""\n', 2),
+    ],
+)
+def test_docstring_finding_line_matches_file_line(runner, asset_tree, caplog, source, expected_line):
+    """Backslash continuations and escaped newlines must not shift the reported line off the file's own numbering."""
+    (asset_tree / "instinct" / "acme" / "widget" / "image" / "harness.py").write_text(source)
+    result = invoke(runner, "check-internal-comments", asset_tree)
+    assert result.exit_code == 1
+    assert f"harness.py:{expected_line}:" in caplog.text

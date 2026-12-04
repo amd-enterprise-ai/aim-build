@@ -3,14 +3,16 @@
 # SPDX-License-Identifier: MIT
 
 """
-Checks against a live OpenAI-compatible model service.
+Checks against a live model service.
 
 These mirror the validations the ``/validate`` workflow runs
 (``ci/model_service_validation/``), reimplemented here so a harness can run them
 from inside any AIM image without importing the ``ci`` package.
 
-Any harness that speaks the OpenAI API can reuse these; ``VLLMHarness``
-orchestrates them.
+The generation and capability checks need only the OpenAI API, so any harness
+that speaks it can reuse them. :func:`check_pooling_endpoint` also calls vLLM's
+own pooling endpoints (``/classify``, ``/pooling``). ``VLLMHarness`` orchestrates
+them.
 
 Severity follows CI: behavioural quirks are warnings that still pass (a model
 declining to call an offered tool, or calling one when it shouldn't), while
@@ -38,7 +40,9 @@ from typing import Any, Literal
 import requests
 from pydantic import BaseModel, ValidationError
 
+from aim_common.object_model import Modality
 from aim_runtime.harness import CheckResult, failed, passed
+from aim_runtime.pooling import POOLING_ENDPOINTS
 
 logger = logging.getLogger(__name__)
 
@@ -293,22 +297,29 @@ def run_warmup(
     max_warmup_time: float = MAX_WARMUP_TIME_DEFAULT,
     jit_threshold_seconds: float = JIT_LATENCY_THRESHOLD_S_DEFAULT,
     retry_interval: float = RETRY_INTERVAL_SECONDS,
+    *,
+    modality: Modality = Modality.GENERATE,
 ) -> WarmupOutcome:
     """Send minimal inference requests until one succeeds.
 
     A served model is not necessarily an inferring model: the first request
     triggers kernel JIT compilation, which can take minutes. Absorbing that here
     keeps the timings out of the behavioural checks that follow.
+
+    A generation profile sends a one-token completion; a pooling ``modality``
+    sends its request from :data:`~aim_runtime.pooling.POOLING_ENDPOINTS`.
     """
-    logger.info("Warming up '%s' (max %ss) ...", model_id, max_warmup_time)
-    payload = {"model": model_id, "prompt": "Hi", "max_tokens": 1, "temperature": 0.0}
+    path, payload = "/v1/completions", {"model": model_id, "prompt": "Hi", "max_tokens": 1, "temperature": 0.0}
+    if endpoint := POOLING_ENDPOINTS.get(modality):
+        path, payload = endpoint.path, endpoint.payload(model_id)
+    logger.info("Warming up '%s' via %s (max %ss) ...", model_id, path, max_warmup_time)
     clock = _RetryClock(max_warmup_time, retry_interval)
     last_error = "no attempt completed"
 
     for attempt in clock:
         try:
             request_json(
-                f"{service_url}/v1/completions",
+                f"{service_url}{path}",
                 payload,
                 timeout=max(1.0, min(60.0, max_warmup_time - clock.elapsed)),
             )
@@ -369,6 +380,21 @@ def check_completions_endpoint(
         return failed("completions_endpoint", "Response missing choices[0].text")
 
     return passed("completions_endpoint", f"OpenAI-compatible, generated {_text(choices[0]['text'])[:80]!r}")
+
+
+def check_pooling_endpoint(
+    service_url: str, model_id: str, *, modality: Modality, timeout: float = SERVICE_CHECK_TIMEOUT_DEFAULT
+) -> CheckResult:
+    """Send the modality's request from :data:`~aim_runtime.pooling.POOLING_ENDPOINTS` and judge the response."""
+    endpoint = POOLING_ENDPOINTS[modality]
+    try:
+        body = request_json(f"{service_url}{endpoint.path}", endpoint.payload(model_id), timeout=timeout)
+    except ServiceError as exc:
+        return failed(endpoint.check, str(exc))
+    try:
+        return passed(endpoint.check, endpoint.validate(endpoint.request, body))
+    except ValueError as exc:
+        return failed(endpoint.check, str(exc))
 
 
 def check_chat_completions_endpoint(

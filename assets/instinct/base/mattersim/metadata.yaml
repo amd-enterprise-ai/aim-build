@@ -1,0 +1,35 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Describes the base image itself, not any one checkpoint.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "AIM base for Microsoft's MatterSim interatomic potential served over HTTP via BentoML on Instinct."
+      documentation: "https://github.com/amd-enterprise-ai/aim-build"
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — Microsoft MatterSim interatomic potential (BentoML)"
+      release:
+        notes: >
+          First release. Adds the AIM runtime and the MatterSim harness to the
+          MatterSim engine image, which predicts energies, forces and stresses
+          of periodic structures, and relaxes them, with MatterSim's 1M and 5M
+          checkpoints on PyTorch for ROCm through the BentoML service.
+          aim-runtime validate runs 11 checks, including symmetry, batching,
+          finite-difference force and relaxation checks; benchmark times predict
+          requests on silicon supercells; evaluate compares energies, stresses,
+          forces and relaxed volumes of both checkpoints with fp32 CPU reference
+          values.
+      description:
+        full: >
+          Adds the AIM runtime and the MatterSim harness to the MatterSim engine
+          image. The harness drives validate, benchmark and evaluate against the
+          running BentoML service over HTTP. A model image on top supplies only
+          profiles and config.

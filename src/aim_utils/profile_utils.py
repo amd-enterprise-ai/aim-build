@@ -21,6 +21,7 @@ from aim_common.object_model import (
     GPUModel,
     ProfileMetadata,
     ProfileType,
+    modality_errors,
 )
 from aim_runtime.object_model import ProfileHandling
 from aim_runtime.profile_selector import AUTO_SELECTABLE_PRIORITY, PRECISION_PRIORITY, UNKNOWN_PRIORITY
@@ -205,7 +206,7 @@ class ProfileManager(AssetManager):
         self.skip_base = skip_base
         self.skip_model_specific = skip_model_specific
 
-    def get_yamls(self, canonical_name: Optional[CanonicalName] = None) -> List[Path]:
+    def get_yamls(self, canonical_name: Optional[CanonicalName] = None, **kwargs: Any) -> List[Path]:
         """Find all profile YAML files in assets/{org}/{model}/profiles folders.
 
         Args:
@@ -214,7 +215,6 @@ class ProfileManager(AssetManager):
         Returns:
             List of paths to profile YAML files
         """
-
         descriptors: List[AssetDescriptor] = self.get_descriptors(
             canonical_name=canonical_name,
             skip_custom=self.skip_custom,
@@ -370,6 +370,19 @@ class FileNameFormatMismatch(Mismatch):
         return len(self.error_message) > 0
 
 
+@dataclass
+class ModalityMismatch(Mismatch):
+    profile_path: Path
+    error_message: str
+
+    def __str__(self):
+        return f"Modality mismatch: {self.error_message} for profile {self.profile_path}"
+
+    @property
+    def has_mismatch(self) -> bool:
+        return len(self.error_message) > 0
+
+
 @cli.command("check-metadata")
 @assets_path_optional_option
 @click.option("--canonical_name", type=str, help="Filter by model canonical name (format: 'org/model')")
@@ -426,7 +439,7 @@ def _check_profile_metadata(assets_path: Optional[str], canonical_name: Optional
     manager = ProfileManager.for_optional_path(assets_path)
     profiles = manager.get_yamls(canonical_name=CanonicalName.from_string(canonical_name))
 
-    mismatches: List[MetadataMismatch | FileNameFormatMismatch] = []
+    mismatches: List[MetadataMismatch | FileNameFormatMismatch | ModalityMismatch] = []
     for profile_path in profiles:
         profile_data = read_yaml(profile_path)
         raw_metadata = profile_data.get("metadata", {})
@@ -440,6 +453,11 @@ def _check_profile_metadata(assets_path: Optional[str], canonical_name: Optional
 
         expected_stem = profile_path.stem
         mismatches.extend(_get_metadata_profile_id_mismatches(profile_path, metadata, expected_stem))
+
+        engine_args = profile_data.get("engine_args")
+        for error in modality_errors(metadata, engine_args if isinstance(engine_args, dict) else {}):
+            logger.error(f"{profile_path}: {error}")
+            mismatches.append(ModalityMismatch(profile_path, error))
 
         if metadata.type == "general" and "general" not in profile_path.parts:
             logger.error(f"{profile_path}: General profile not in a 'general' directory")

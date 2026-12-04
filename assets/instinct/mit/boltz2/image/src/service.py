@@ -7,12 +7,14 @@ BentoML service for Boltz-2 biomolecular structure prediction.
 
 Routes
 -----------------
-``GET  /health``        Mounted ASGI app; forwards to BentoML's ``/healthz``.
+``GET  /health``        Mounted ASGI app; forwards to BentoML's ``/readyz``.
 ``GET  /v1/models``     Mounted ASGI app; OpenAI-shaped list with the served model.
 ``POST /v1/inference``  Predicts a structure. Returns JSON with the structure,
                         the confidence summary (pLDDT / pTM / ipTM) and a
                         ``runtime`` block.
-``GET  /healthz``       BentoML's built-in readiness probe (not authored here).
+``GET  /readyz``        BentoML's built-in readiness probe (not authored here).
+``GET  /healthz``       BentoML's built-in liveness probe (not authored here). It
+                        stays 200 after a failed warm-up, so no restart loop starts.
 """
 
 from __future__ import annotations
@@ -28,6 +30,15 @@ from typing import Any, Optional
 import bentoml
 import httpx
 from bentoml.exceptions import BentoMLException, InternalServerError, InvalidArgument
+from boltz2_assets import (
+    MODE_STRUCTURE,
+    MODES,
+    assets_present,
+    cache_is_writable,
+    ensure_boltz2_assets,
+    needs_affinity_model,
+    verify_staged_assets,
+)
 from compilation import compile_status
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,15 +57,9 @@ from response_models import ErrorResponse, HealthResponse, InferenceResponse, Mo
 from rocm_triangle import seam_status, warm_up_large
 from runner import (
     DEFAULT_MSA_SERVER_URL,
-    MODE_STRUCTURE,
-    MODES,
-    assets_present,
-    cache_is_writable,
-    ensure_boltz2_assets,
     is_msa_server_timeout,
     load_affinity_model,
     load_boltz2_model,
-    needs_affinity_model,
     reject_file_references,
     run_boltz2_prediction,
     seeded_prediction,
@@ -68,6 +73,8 @@ from warmup import (
     AFFINITY_CROP_WARMUP_SMILES,
     AFFINITY_CROP_WARMUP_TOKENS,
     STATE_DISABLED,
+    STATE_DONE,
+    STATE_FAILED,
     STATE_PENDING,
     WARMUP_SAMPLING_STEPS,
     WarmupReport,
@@ -450,34 +457,14 @@ class ServiceConfig(BaseSettings):
 
     accelerator_count: int = Field(default=1, validation_alias="AIM_ACCELERATOR_COUNT")
     accelerator: str = Field(default="gpu", validation_alias="BOLTZ2_ACCELERATOR")
-    # Hardcoded to 0 and deliberately NOT a Tuner knob. Two independent reasons,
-    # which are separate arguments:
-    #
-    # HAZARD — /v1/inference below is a SYNC `def` endpoint.
-    # BentoML 1.4.35 dispatches those off the event loop via
-    # `anyio.to_thread.run_sync` (_bentoml_impl/server/app.py:826, :655-666),
-    # so this code runs on an "AnyIO worker thread", not the main thread —
-    # confirmed by printing thread identity from a live server. torch's
-    # DataLoader spawns workers with the default multiprocessing context (boltz
-    # passes none), which on Linux + CPython 3.12 is `fork`; forking from a
-    # non-main thread of a multi-threaded process is the documented deadlock
-    # shape, and CPython 3.12 warns about exactly it. There is no recovery:
-    # traffic.timeout cancels an asyncio task, which cannot kill an OS thread —
-    # the client gets a 504 while the handler keeps running — and the freed
-    # capacity token lets the next request barge in (bentoml/BentoML#5642), so
-    # wedged work accumulates instead of blocking. On a shared node that is a
-    # GPU held by a process that will not die.
-    #
-    # VALUE — boltz's Boltz2InferenceDataModule.predict_dataloader builds a
-    # batch_size=1 DataLoader over a dataset whose length is the manifest record
-    # count, and runner.py submits exactly one input per request. One item means
-    # extra workers have nothing to overlap; every value >= 1 pays fork + IPC to
-    # fetch a single batch. torch only avoids the fork at exactly 0
-    # (_SingleProcessDataLoaderIter), so 1 is not a safer middle ground than 4.
-    #
-    # Kept as a Field rather than a literal so a deployment can still override
-    # it deliberately, and so the recipe-parity tier can assert the deviation
-    # from upstream's num_workers=2.
+    # Fixed at 0 and not a Tuner knob; the field exists so a deployment can still
+    # override it and the recipe-parity tier can assert the deviation from
+    # upstream's num_workers=2.
+    # HAZARD: /v1/inference is a sync `def` endpoint, so it runs on a worker
+    # thread. A DataLoader fork from a non-main thread can deadlock, and
+    # traffic.timeout cannot reclaim a stuck handler thread.
+    # VALUE: one input per request gives one batch, so extra workers only add
+    # fork + IPC cost. torch forks for any value >= 1.
     num_workers: int = Field(default=0, validation_alias="BOLTZ2_NUM_WORKERS", ge=0)
     cache: Path = Field(default=Path(DEFAULT_CACHE_PATH), validation_alias="AIM_CACHE_PATH")
 
@@ -555,9 +542,8 @@ class ServiceConfig(BaseSettings):
     # 0 means "derive from accelerator_count"; see effective_max_concurrency.
     max_concurrency: int = Field(default=0, validation_alias="BOLTZ2_MAX_CONCURRENCY", ge=0)
 
-    # Downloads about 6.0 GB (structure mode) or 8.0 GB (affinity mode) on a cold cache. Off means a cold
-    # cache is a startup error instead of a long silent stall — which is what a
-    # deployment with pre-staged weights wants.
+    # Off means a cold cache is a startup error instead of a long silent stall —
+    # which is what a deployment with pre-staged weights wants.
     download_assets: bool = Field(default=True, validation_alias="BOLTZ2_DOWNLOAD_ASSETS")
 
     @field_validator("cache", mode="before")
@@ -587,7 +573,11 @@ CONFIG = ServiceConfig()
 
 
 def require_staged_assets(config: ServiceConfig) -> None:
-    """Raise when weights are missing and cannot be had: downloads are off, or the cache is not writable.
+    """Raise when weights are missing and cannot be had, or are staged with a wrong sha256.
+
+    Weights cannot be had when downloads are off or the cache is not writable. With
+    downloads off, a staged checkpoint must match its pinned sha256. With downloads on,
+    ``ensure_boltz2_assets`` checks each file and replaces a bad one.
 
     This runs when the module is imported, in the process of ``bentoml serve``, so
     the start stops once with this error. The same check in ``Boltz2Prediction.__init__``
@@ -595,6 +585,8 @@ def require_staged_assets(config: ServiceConfig) -> None:
     The writability check runs before any download starts.
     """
     if assets_present(config.cache, config.mode):
+        if not config.download_assets:
+            verify_staged_assets(config.cache, config.mode)
         return
     if not config.download_assets:
         raise RuntimeError(
@@ -621,8 +613,21 @@ def require_accelerator(config: ServiceConfig) -> None:
         )
 
 
+def fetch_missing_assets(config: ServiceConfig) -> None:
+    """Download and check the weights when downloads are on.
+
+    This runs at import, in the process of ``bentoml serve``, before the HTTP port is bound and
+    before any worker starts. A failed download or hash check stops the start once, and no worker
+    restarts and downloads again. A worker imports this module too and runs the same call. It
+    takes the download lock and finds the files checked (marker files), so it downloads nothing.
+    """
+    if config.download_assets:
+        ensure_boltz2_assets(config.cache, config.mode)
+
+
 require_staged_assets(CONFIG)
 require_accelerator(CONFIG)
+fetch_missing_assets(CONFIG)
 
 # Scope key carrying the arrival time of a request. ``inference`` reads it back to
 # measure its budget from arrival and not from when a worker thread picked it up.
@@ -706,13 +711,13 @@ _HEALTH_TIMEOUT_S = 5.0
 
 
 async def health(_request: Request) -> JSONResponse:
-    """``GET /health``: forward to BentoML's ``/healthz`` on this service's own port.
+    """``GET /health``: forward to BentoML's ``/readyz`` on this service's own port.
 
     Returns the upstream status code, or 503 if the upstream cannot be reached.
     """
     try:
         async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
-            upstream = await client.get(f"http://127.0.0.1:{args.port}/healthz")
+            upstream = await client.get(f"http://127.0.0.1:{args.port}/readyz")
     except httpx.HTTPError:
         return JSONResponse(dump(HealthResponse, {"status": "unavailable"}), status_code=503)
     return JSONResponse(
@@ -763,10 +768,7 @@ class Boltz2Prediction:
         self._cache = CONFIG.cache
         self._cache.mkdir(parents=True, exist_ok=True)
 
-        if CONFIG.download_assets:
-            ensure_boltz2_assets(self._cache, CONFIG.mode)
-
-        # Load the 2.3 GB checkpoint once; every request reuses this module.
+        # Load the checkpoint once; every request reuses this module.
         # The loaders install the kernels before they build any module.
         device = resolve_device(CONFIG.accelerator)
         self._model = load_boltz2_model(self._cache, optimizations=CONFIG.optimized, device=device)
@@ -800,11 +802,12 @@ class Boltz2Prediction:
 
         With optimizations off nothing is compiled; only the affinity step runs, in affinity mode.
 
-        BentoML runs this hook inside the server lifespan, so the HTTP port is not
-        bound and no probe answers until it returns. ``__is_ready__`` repeats that
+        BentoML runs this hook inside the worker lifespan. The socket is bound, but the
+        worker answers no request until the hook returns. ``__is_ready__`` repeats that
         guarantee for any future change in the hook order. A failed warm-up is
-        logged and reported in ``runtime.warmup``; the service then starts anyway,
-        because the compiled modules still work and compile on the first request.
+        logged, and the service stays not ready:
+        ``/health`` and ``/readyz`` answer 503, so a deployment does not route traffic to a
+        service whose compiles or affinity path did not run.
         """
         if self._warmup.state != STATE_PENDING:
             return
@@ -824,7 +827,13 @@ class Boltz2Prediction:
             self._warmup,
             extra_steps,
         )
-        logger.info("Start-up warm-up %s in %s s", self._warmup.state, self._warmup.duration_s)
+        if self._warmup.state == STATE_FAILED:
+            logger.error(
+                "Start-up warm-up failed (%s). The service stays not ready and /health answers 503.",
+                self._warmup.error,
+            )
+        else:
+            logger.info("Start-up warm-up %s in %s s", self._warmup.state, self._warmup.duration_s)
 
     def _all_compile_status(self) -> dict[str, dict[str, Any]]:
         """The compile status of the structure model, plus the affinity model's under ``affinity_<selector>``."""
@@ -867,8 +876,8 @@ class Boltz2Prediction:
         )
 
     def __is_ready__(self) -> bool:
-        """Not ready while the warm-up runs."""
-        return self._warmup.settled
+        """Ready after a finished warm-up, or when none runs; not ready while it runs or after it failed."""
+        return self._warmup.state in (STATE_DONE, STATE_DISABLED)
 
     @staticmethod
     def _unavailable(ctx: bentoml.Context, message: str, retry_after_s: int = 60) -> dict[str, Any]:
@@ -957,7 +966,8 @@ class Boltz2Prediction:
         holds the detail. 400: the input is invalid or cannot be parsed. 422:
         the request is above a limit (``MAX_*``). 429:
         too many requests in flight. 500: the prediction failed. 503 with
-        ``Retry-After``: the MSA server did not answer within its budget.
+        ``Retry-After``: the MSA server did not answer within its budget, or the
+        start-up warm-up failed.
         504: the request timeout (``BOLTZ2_REQUEST_TIMEOUT_SECONDS``) passed.
 
         The request carries its own deadline, measured from its arrival and set
@@ -994,6 +1004,8 @@ class Boltz2Prediction:
         ``CONFIG`` — a degraded-fallback module can still answer correctly, so
         this must never be read as, or conflated with, liveness/readiness.
         """
+        if self._warmup.state == STATE_FAILED:
+            return self._unavailable(ctx, "The service is not ready: the start-up warm-up failed. See the service log.")
         self._check_request(data)
         now = time.monotonic()
         budget = build_budget(

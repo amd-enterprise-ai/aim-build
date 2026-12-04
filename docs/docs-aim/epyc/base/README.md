@@ -117,11 +117,6 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: MIT, AMD EPYC CONTAINER LICENSE AGREEMENT.
-
-
-

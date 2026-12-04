@@ -11,7 +11,7 @@ upstream source is never modified.
 
 Why not shell out to ``boltz predict``?
 --------------------------------------
-The CLI reloads the 2.3 GB checkpoint on every invocation. A served AIM has to
+The CLI reloads the checkpoint on every invocation. A served AIM has to
 amortise that across requests, so the checkpoint is loaded once at service start
 (:func:`load_boltz2_model`) and each request rebuilds only the cheap parts of the
 CLI's flow: process the input, build a data module, run ``trainer.predict``, read
@@ -38,12 +38,10 @@ without cuEquivariance. ``load_boltz2_model``'s ``optimizations`` flag selects i
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import functools
 import json
 import logging
 import os
-import shutil
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -52,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 import yaml
+from boltz2_assets import AFFINITY_CHECKPOINT_NAME, CHECKPOINT_NAME, MOLS_DIR_NAME
 from resident_strategy import resident_strategy, resolve_device
 
 if TYPE_CHECKING:
@@ -59,22 +58,6 @@ if TYPE_CHECKING:
     import torch
 
 logger = logging.getLogger(__name__)
-
-# Boltz's structure-prediction checkpoint, relative to the cache dir. Written by
-# boltz.main.download_boltz2 alongside mols/ (the CCD components it needs).
-CHECKPOINT_NAME = "boltz2_conf.ckpt"
-AFFINITY_CHECKPOINT_NAME = "boltz2_aff.ckpt"
-MOLS_DIR_NAME = "mols"
-
-# What the service serves; see ``ServiceConfig.mode``.
-MODE_STRUCTURE = "structure"
-MODE_AFFINITY = "affinity"
-MODES = (MODE_STRUCTURE, MODE_AFFINITY)
-
-
-def needs_affinity_model(mode: str) -> bool:
-    return mode == MODE_AFFINITY
-
 
 # boltz's mmseqs2 client posts to this by default; overridable per request so a
 # deployment can point at a private MSA server.
@@ -224,110 +207,6 @@ def is_msa_server_timeout(exc: BaseException) -> bool:
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return False
-
-
-# --------------------------------------------------------------------------- #
-# Asset acquisition
-# --------------------------------------------------------------------------- #
-
-
-@contextlib.contextmanager
-def _download_lock(cache: Path) -> Iterator[None]:
-    """Serialize asset downloads across processes sharing ``cache``.
-
-    A multi-worker deployment starts N processes that all want the same ~4 GB of
-    checkpoint + CCD data; without this they race on the same paths. The lock
-    holder downloads, the rest wait and then find everything cached.
-
-    A cache that cannot hold a lock file (read-only mount) yields unlocked:
-    nothing can be downloaded there anyway, so there is nothing to serialize.
-    """
-    try:
-        cache.mkdir(parents=True, exist_ok=True)
-        lock_file = (cache / ".boltz-assets.lock").open("w")
-    except OSError:
-        logger.debug("Cannot create a lock file under %s; proceeding unlocked", cache)
-        yield
-        return
-
-    with lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        yield
-
-
-def _download_checkpoint(path: Path, urls: list[str]) -> None:
-    """Fetch ``path`` from the first of ``urls`` that works (upstream's loop in ``download_boltz2``)."""
-    import urllib.request
-
-    if path.exists():
-        return
-    for i, url in enumerate(urls):
-        try:
-            urllib.request.urlretrieve(url, str(path))  # noqa: S310
-            return
-        except Exception as exc:  # noqa: BLE001
-            if i == len(urls) - 1:
-                raise RuntimeError(f"Failed to download {path.name} from all URLs. Last error: {exc}") from exc
-
-
-def _extract_mols(archive: Path, mols: Path) -> None:
-    """Extract ``archive`` so that ``mols`` appears whole or not at all."""
-    import tarfile
-
-    for stale in mols.parent.glob(".mols-*"):
-        shutil.rmtree(stale, ignore_errors=True)
-    staging = Path(tempfile.mkdtemp(dir=mols.parent, prefix=".mols-"))
-    try:
-        with tarfile.open(str(archive), "r") as tar:
-            tar.extractall(staging, filter="data")
-        if not (staging / mols.name).is_dir():
-            raise RuntimeError(f"{archive.name} has no '{mols.name}/' directory")
-        os.replace(staging / mols.name, mols)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-
-
-def ensure_boltz2_assets(cache: Path, mode: str = MODE_STRUCTURE) -> None:
-    """Download the CCD data and the checkpoints that ``mode`` needs, if absent (idempotent).
-
-    Uses upstream's URLs and fallbacks. ``download_boltz2`` fetches both
-    checkpoints, so the structure and the affinity checkpoint are fetched here
-    one by one and only when the mode loads them. The cache holds about 6.0 GB
-    (structure mode) or 8.0 GB (affinity mode).
-    """
-    import urllib.request
-
-    from boltz.main import BOLTZ2_AFFINITY_URL_WITH_FALLBACK, BOLTZ2_URL_WITH_FALLBACK, MOL_URL
-
-    with _download_lock(cache):
-        mols = cache / MOLS_DIR_NAME
-        tar_mols = cache / "mols.tar"
-        if not mols.exists():
-            if not tar_mols.exists():
-                urllib.request.urlretrieve(MOL_URL, str(tar_mols))  # noqa: S310
-            _extract_mols(tar_mols, mols)
-        _download_checkpoint(cache / CHECKPOINT_NAME, BOLTZ2_URL_WITH_FALLBACK)
-        if needs_affinity_model(mode):
-            _download_checkpoint(cache / AFFINITY_CHECKPOINT_NAME, BOLTZ2_AFFINITY_URL_WITH_FALLBACK)
-
-
-def cache_is_writable(cache: Path) -> bool:
-    """Whether a file can be created in ``cache`` (the directory is made if it is absent)."""
-    try:
-        cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryFile(dir=cache):
-            return True
-    except OSError:
-        return False
-
-
-def assets_present(cache: Path, mode: str = MODE_STRUCTURE) -> bool:
-    """Whether ``cache`` already holds everything a prediction in ``mode`` needs."""
-    if not (cache / MOLS_DIR_NAME).is_dir():
-        return False
-    if not (cache / CHECKPOINT_NAME).is_file():
-        return False
-    return not needs_affinity_model(mode) or (cache / AFFINITY_CHECKPOINT_NAME).is_file()
 
 
 # --------------------------------------------------------------------------- #

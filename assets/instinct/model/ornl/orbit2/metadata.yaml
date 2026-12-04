@@ -1,0 +1,66 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "ORBIT-2 Climate Downscaling Foundation Model (Res_Slim_ViT)"
+      model:
+        canonicalName: "ornl/orbit2"
+        publisher: "Oak Ridge National Laboratory"
+        source: "https://huggingface.co/jychoi-hpc/ORBIT-2"
+        tags:
+          - "weather-forecasting"
+          - "climate-downscaling"
+          - "super-resolution"
+          - "atmospheric"
+          - "vision-transformer"
+        variants:
+          - "ornl/orbit2"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves the global precipitation fine-tune global_9.5m_precipitation.ckpt
+          from the Hugging Face repository jychoi-hpc/ORBIT-2;
+          ORBIT2_CHECKPOINT=126m selects the larger global_126m_precipitation.ckpt.
+          The checkpoint and its normalization and static arrays are not in the
+          image; they are downloaded into the model cache at startup, or read from
+          ORBIT2_WEIGHTS_DIR. POST /v1/inference takes one coarse global snapshot
+          of 23 variables on a regular latitude-longitude grid, inline as
+          input_netcdf_b64, and writes a NetCDF of total_precipitation_24hr on a
+          grid 4 times finer in each direction. The fine-tunes are trained for
+          0.25-degree input; other accepted grids may give less accurate output.
+          One request is served at a time. For testing, the image holds a
+          WeatherBench 2 ERA5 0.25-degree snapshot of 2020-07-01T00, which
+          contains modified Copernicus Climate Change Service information,
+          attributed in /workspace/NOTICE.md; aim-runtime evaluate scores the 9.5m
+          checkpoint against a reference that ships in the image, and is skipped
+          with 126m. The single profile is of type optimized and selected
+          automatically. It sets ORBIT2_INPUT_RES_DEG=0.25, ORBIT2_AUTOCAST=0 and
+          ORBIT2_COMPILE=0.
+      description:
+        full: >
+          ORBIT-2 is ORNL's exascale vision foundation model for global weather and
+          climate downscaling (arXiv:2505.04802). Its Residual Slim ViT (Reslim)
+          architecture maps one coarse-resolution global snapshot of 23 input
+          variables (4 static fields; 7 surface fields including 2m temperature
+          min/max, 10m winds, 24h precipitation, and volumetric soil water; and 12
+          upper-air fields of temperature, u/v wind, and specific humidity at
+          200/500/850 hPa) to a 4x finer regular lat/lon grid; the published global
+          fine-tune predicts total_precipitation_24hr and is trained to downscale
+          0.25 degree input to 0.0625 degree. It is deterministic and diagnostic:
+          one instantaneous map per request, with no ensemble sampling and no
+          autoregressive roll-out, so neither forecast_steps nor num_samples
+          applies. The build smoke runs on synthetic input, and weights resolve at
+          runtime from a mounted directory or Hugging Face.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: ""
+      licenses: "MIT"
+      description: "ORBIT-2 deterministic global climate-downscaling vision transformer."
+      documentation: ""
+      source: "https://github.com/amd-enterprise-ai/aim-build"

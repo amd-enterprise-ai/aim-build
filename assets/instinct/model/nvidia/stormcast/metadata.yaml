@@ -1,0 +1,57 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "StormCast Regional Convection-Allowing Model (v1 ERA5-HRRR)"
+      model:
+        canonicalName: "nvidia/stormcast"
+        publisher: "NVIDIA"
+        source: "https://huggingface.co/nvidia/stormcast-v1-era5-hrrr"
+        tags:
+          - "weather-forecasting"
+          - "regional-convection-allowing"
+          - "atmospheric"
+          - "diffusion"
+        variants:
+          - "nvidia/stormcast"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves the StormCast v1 ERA5-HRRR checkpoint, nvidia/stormcast-v1-era5-hrrr,
+          with earth2studio 0.16.0 on ROCm. The weights are not in the image; they
+          are downloaded from Hugging Face into the model cache at startup, or read
+          from STORMCAST_WEIGHTS_DIR. POST /v1/inference takes the 99-channel HRRR
+          state and the 26-channel coarse-global conditioning on the 512 by 640
+          HRRR sub-grid, inline as input_netcdf_b64 and conditioning_netcdf_b64,
+          with the number of one-hour steps (up to 48) and of ensemble members (up
+          to 8), and writes a NetCDF forecast keeping every step under lead_time.
+          One request is served at a time. For testing, the image holds NOAA HRRR
+          and GFS data for 2026-09-20T12, attributed in /workspace/NOTICE.md;
+          aim-runtime evaluate scores the surface RMSE of a one-hour forecast
+          against the HRRR analysis. The single profile is of type
+          optimized and selected automatically. It sets STORMCAST_SAMPLER_STEPS=18
+          and STORMCAST_AUTOCAST=0.
+      description:
+        full: >
+          StormCast is NVIDIA's generative (diffusion) kilometer-scale regional
+          convection-allowing weather model shipped via earth2studio (prognostic
+          px). It maps a 99-variable high-resolution HRRR state forward on the HRRR
+          Lambert-conformal sub-grid (512x640), conditioned on a 26-variable
+          coarse-global time series and static invariants (land-sea mask,
+          orography), served over HTTP. A request can draw several stochastic
+          members from the same initial state. The build smoke runs a small
+          multi-member synthetic forecast via the model's low-level diffusion
+          forward.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: ""
+      licenses: "Apache-2.0"
+      description: "StormCast regional convection-allowing diffusion weather model (earth2studio)."
+      documentation: ""
+      source: "https://github.com/amd-enterprise-ai/aim-build"

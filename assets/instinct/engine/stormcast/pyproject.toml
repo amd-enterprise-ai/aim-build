@@ -1,0 +1,30 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+[build-system]
+requires = ["setuptools >= 61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stormcast-aim"
+version = "0.1.0"
+requires-python = ">=3.10,<3.13"
+description = "StormCast engine leaf: BentoML serving wrapper for nvidia/stormcast"
+# Runtime deps are pinned in requirements.txt and installed by the Dockerfile.
+dependencies = []
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = [
+    "canonical_api",
+    "config",
+    "data_utils",
+    "device",
+    "errors",
+    "grids",
+    "metrics",
+    "model_runner",
+    "prep_eval_fixtures",
+    "service",
+]

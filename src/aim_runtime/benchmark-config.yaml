@@ -7,9 +7,14 @@
 # Fallback configuration suite (one of the config_suites below)
 active_config: "default_opt"
 
-# Accelerator suite selection rules, evaluated in order when ACTIVE_SUITE is unset.
-# CPU selects the EPYC suite; GPU selection depends on accelerator count.
+# Suite selection rules, evaluated in order when ACTIVE_SUITE is unset.
+# Pooling profiles (embed, classify, rerank, token_classify) generate no tokens, so they get
+# the pooling suite whatever the accelerator; its configurations longer than the profile's
+# max-model-len are dropped. CPU selects the EPYC suite; GPU selection depends on accelerator count.
 suite_selection:
+  - suite: "pooling"
+    match:
+      modality: ["embed", "classify", "rerank", "token-classify"]
   - suite: "epyc_quick"
     match:
       accelerator_type: "cpu"
@@ -47,11 +52,18 @@ config_suites:
   # Concurrency is 1, 4, 8, 16, 32 on every ISL, plus 64 and 128 through ISL 8192, and 256 and 512 at ISL 1024.
   1k-8k-32k: [[1024,1024,1,10], [1024,1024,4,40], [1024,1024,8,80], [1024,1024,16,160], [1024,1024,32,320], [1024,1024,64,640], [1024,1024,128,1280], [1024,1024,256,2560], [1024,1024,512,5120], [8192,1024,1,10], [8192,1024,4,40], [8192,1024,8,80], [8192,1024,16,160], [8192,1024,32,320], [8192,1024,64,640], [8192,1024,128,1280], [32768,1024,1,10], [32768,1024,4,40], [32768,1024,8,80], [32768,1024,16,160], [32768,1024,32,320]]
 
+  # OOB sweep: ISL 8192 × OSL 1024 at concurrency 4–256, ISL 60000 × OSL 600 at concurrency 4/16/64,
+  # and ISL 128000 × OSL 1024 at concurrency 4/16. Prompt counts follow that sweep.
+  8k-60k-128k: [[8192,1024,4,32], [8192,1024,8,64], [8192,1024,16,96], [8192,1024,32,128], [8192,1024,64,256], [8192,1024,128,384], [8192,1024,256,768], [60000,600,4,32], [60000,600,16,96], [60000,600,64,256], [128000,1024,4,32], [128000,1024,16,96]]
+
   # EPYC default - five points sampled from epyc_full_sweep
   epyc_quick: [[256,256,4,40], [128,1024,8,80], [128,1024,32,320], [1024,128,16,160], [1024,1024,1,10]]
 
   # EPYC release gate - four shapes crossed with concurrency 1..32
   epyc_full_sweep: [[256,256,1,10], [256,256,2,20], [256,256,4,40], [256,256,8,80], [256,256,16,160], [256,256,32,320], [1024,1024,1,10], [1024,1024,2,20], [1024,1024,4,40], [1024,1024,8,80], [1024,1024,16,160], [1024,1024,32,320], [128,1024,1,10], [128,1024,2,20], [128,1024,4,40], [128,1024,8,80], [128,1024,16,160], [128,1024,32,320], [1024,128,1,10], [1024,128,2,20], [1024,128,4,40], [1024,128,8,80], [1024,128,16,160], [1024,128,32,320]]
+
+  # Pooling suite: ISL {256, 1024, 8192, 32768} × conc {1, 8, 64, 128}, no output tokens
+  pooling: [[256,0,1,50], [256,0,8,160], [256,0,64,640], [256,0,128,1280], [1024,0,1,50], [1024,0,8,160], [1024,0,64,640], [1024,0,128,1280], [8192,0,1,50], [8192,0,8,160], [8192,0,64,640], [8192,0,128,1280], [32768,0,1,50], [32768,0,8,160], [32768,0,64,640], [32768,0,128,1280]]
 
 # Global benchmark settings
 settings:
@@ -68,5 +80,7 @@ settings:
   # false — unquoted, as booleans — to force it.
   trust_remote_code: null
   percentile_metrics: "ttft,tpot,itl,e2el"
+  # Pooling clients generate no tokens, so they report end-to-end latency only.
+  pooling_percentile_metrics: "e2el"
   metric_percentiles: "75,90,99"
   dataset_name: "random"

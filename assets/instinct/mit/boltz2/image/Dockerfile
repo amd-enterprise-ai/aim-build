@@ -5,7 +5,7 @@
 # Layer 1 (specialized base) in the Boltz-2 image stack:
 #   Layer 0: Upstream vendor image (pinned in the FROM below)
 #   Layer 1: This image — Boltz-2 Python deps at a pinned release and the
-#            BentoML serving wrapper (src/service.py + src/runner.py)
+#            BentoML serving wrapper (src/)
 #   Layer 2: AIM base (aim-runtime, entrypoint, engine config)
 #   Layer 3: Model image (profiles, AIM_ID)
 #
@@ -78,7 +78,7 @@ ENV HF_HUB_DISABLE_TELEMETRY=1
 
 # BentoML serving wrapper. Copy only the package files so unrelated context
 # (README.md) does not invalidate the layer cache or leak into the image.
-# pyproject.toml uses a src layout; src/ holds service.py + runner.py + harness.py.
+# pyproject.toml uses a src layout; src/ holds the service modules.
 WORKDIR /workspace/model
 COPY --link pyproject.toml /workspace/model/pyproject.toml
 COPY --link src /workspace/model/src
@@ -110,17 +110,6 @@ COPY --link bentofile.yaml /workspace/model/bentofile.yaml
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -c /opt/constraints.txt -e .
-
-# bentoml's own chain (starlette/httpx/httpcore, none of which pin anyio's
-# floor above 4.0) lets pip resolve anyio up to 4.15.1, which then requires
-# typing_extensions>=4.16.0 - a conflict with the repo-wide
-# typing-extensions==4.15.0 pin in requirements/{requirements,instinct-requirements}.txt
-# (neither of which pins anyio, so Layer 2's reinstall cannot re-upgrade it).
-# Pin anyio down instead of typing_extensions up, matching existing precedent
-# in requirements/{radeon,epyc,evaluation,dev}-requirements.txt. anyio==4.13.0
-# requires only typing_extensions>=4.5, satisfied by the 4.15.0 pin.
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install "anyio==4.13.0"
 
 RUN pip install --no-cache-dir "amdsmi==7.0.2"
 

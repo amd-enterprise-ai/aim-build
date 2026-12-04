@@ -1,0 +1,73 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "Google DeepMind GenCast 0.25° Operational — probabilistic global weather forecasting"
+      model:
+        canonicalName: "google-deepmind/gencast-0p25deg-operational"
+        publisher: "Google DeepMind"
+        source: "https://github.com/google-deepmind/weathernext"
+        tags:
+          - "weather-forecasting"
+          - "global-forecast"
+          - "medium-range"
+          - "ensemble"
+          - "diffusion"
+          - "jax"
+        variants:
+          - "google-deepmind/gencast-0p25deg-operational"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves the "GenCast 0p25deg Operational <2022.npz" checkpoint with
+          weathernext 0.3.0 on JAX for ROCm. The checkpoint and its normalisation
+          statistics (about 230 MB) are not in the image; they are downloaded
+          from Google DeepMind's public bucket into the model cache at startup,
+          or read from GENCAST_WEIGHTS_DIR. POST /v1/inference takes the initial
+          condition as a NetCDF file in the layout of the GenCast example
+          datasets, holding the 0.25-degree fields on 13 pressure levels at two
+          times 12 hours apart, inline as input_netcdf_b64 or as
+          input_netcdf_path under AIM_INPUT_PATH, with the number of 12-hour
+          steps and of ensemble members, and writes a NetCDF ensemble forecast on
+          the 0.25-degree grid. Attention runs as the block-diagonal formulation
+          with a full mask, the GPU setting upstream documents, in place of the
+          TPU-only splash attention the checkpoint names. For testing, the image
+          holds the ERA5 example of 2019-03-29 (six 12-hourly times), which contains
+          modified Copernicus Climate Change Service information, attributed in
+          /workspace/NOTICE.md;
+          aim-runtime evaluate scores a 48-hour, 4-member forecast against it.
+          The one profile is for MI300X, of type optimized and selected
+          automatically there. It overrides no environment variable, so the
+          image defaults are served.
+      description:
+        full: >
+          GenCast is a probabilistic weather model from Google DeepMind that
+          generates global 15-day ensemble forecasts. It is a conditional
+          diffusion model: each 12-hour step draws a sample of the next weather
+          state, conditioned on the two previous states, by iteratively refining
+          noise with a denoiser built from an encoder, a sparse transformer on a
+          refined icosahedral mesh and a decoder. Running it with different
+          random seeds gives an ensemble of trajectories. The operational
+          checkpoint served here runs at 0.25-degree resolution with 13 pressure
+          levels; it was trained on ERA5 reanalysis from 1979 to 2018 and
+          fine-tuned on ECMWF HRES-fc0 data (the operational forecast at lead
+          time 0) from 2016 to 2021, so it can be initialised operationally and
+          evaluated causally on 2022 and later. It forecasts 2 m
+          temperature, 10 m winds, mean sea-level pressure, 12-hour total
+          precipitation and sea-surface temperature, and temperature,
+          geopotential, winds, vertical velocity and specific humidity on the
+          13 levels. Price, I. et al. (2025), Probabilistic weather forecasting
+          with machine learning, Nature 637, 84–90.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "Apache-2.0"
+      description: "Google DeepMind GenCast 0.25° Operational: probabilistic global weather forecaster served over HTTP."
+      documentation: "https://github.com/google-deepmind/weathernext/blob/main/docs/weathernext1_gen/README.md"
+      source: "https://github.com/google-deepmind/weathernext"

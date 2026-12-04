@@ -16,10 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from aim_common.object_model import Modality
 from aim_runtime.harness.service_checks import (
     ServiceError,
     check_chat_completions_endpoint,
     check_completions_endpoint,
+    check_pooling_endpoint,
     check_reasoning,
     check_structured_output,
     check_structured_output_choice,
@@ -30,6 +32,7 @@ from aim_runtime.harness.service_checks import (
     request_json,
     run_warmup,
 )
+from aim_runtime.pooling import POOLING_ENDPOINTS
 
 # ---------------------------------------------------------------------------
 # Stub service
@@ -316,6 +319,113 @@ class TestRunWarmup:
         assert not outcome.succeeded
         assert not outcome.check.success
         assert "broken" in outcome.check.detail
+
+
+class TestRunWarmupForAPoolingModality:
+    def test_sends_the_registered_request(self, service):
+        endpoint = POOLING_ENDPOINTS[Modality.RERANK]
+        service.route(endpoint.path, (200, {"results": []}))
+
+        outcome = run_warmup(service.url, "stub", max_warmup_time=5, modality=Modality.RERANK)
+
+        assert outcome.succeeded
+        assert service.requests[0] == (endpoint.path, endpoint.payload("stub"))
+
+
+# ---------------------------------------------------------------------------
+# Pooling endpoints
+# ---------------------------------------------------------------------------
+
+#: A well-formed response to each modality's registered request.
+POOLING_RESPONSES = {
+    Modality.EMBED: {
+        "object": "list",
+        "data": [
+            {"object": "embedding", "embedding": [0.1, 0.2], "index": 0},
+            {"object": "embedding", "embedding": [0.3, 0.4], "index": 1},
+        ],
+    },
+    Modality.CLASSIFY: {"data": [{"index": 0, "label": "economics", "probs": [0.1, 0.8, 0.1]}]},
+    Modality.RERANK: {"results": [{"index": 1, "relevance_score": 0.2}, {"index": 0, "relevance_score": 0.9}]},
+    Modality.TOKEN_CLASSIFY: {"data": [{"index": 0, "object": "pooling", "data": [[0.9, 0.1], [0.2, 0.8]]}]},
+}
+
+
+class TestPoolingEndpointChecks:
+    @staticmethod
+    def _check(service, modality, body):
+        endpoint = POOLING_ENDPOINTS[modality]
+        service.route(endpoint.path, (200, body))
+        return check_pooling_endpoint(service.url, "stub", modality=modality)
+
+    def test_every_pooling_modality_has_a_fixture(self):
+        assert set(POOLING_RESPONSES) == set(POOLING_ENDPOINTS)
+
+    @pytest.mark.parametrize("modality", list(POOLING_RESPONSES), ids=str)
+    def test_passes_on_a_well_formed_response(self, service, modality):
+        result = self._check(service, modality, POOLING_RESPONSES[modality])
+
+        endpoint = POOLING_ENDPOINTS[modality]
+        assert result.success, result.detail
+        assert result.name == endpoint.check
+        assert service.requests[0] == (endpoint.path, endpoint.payload("stub"))
+
+    @pytest.mark.parametrize("modality", list(POOLING_RESPONSES), ids=str)
+    def test_fails_on_a_transport_error(self, service, modality):
+        service.route(POOLING_ENDPOINTS[modality].path, (500, {"error": "boom"}))
+
+        result = check_pooling_endpoint(service.url, "stub", modality=modality)
+
+        assert not result.success
+        assert result.name == POOLING_ENDPOINTS[modality].check
+
+    @pytest.mark.parametrize(
+        ("modality", "body", "reason"),
+        [
+            (Modality.EMBED, {"data": []}, "object must be 'list'"),
+            (Modality.EMBED, {"object": "list", "data": [{"embedding": [0.1]}]}, "Expected 2 embeddings, got 1"),
+            (
+                Modality.EMBED,
+                {"object": "list", "data": [{"embedding": [0.1]}, {"embedding": [0.2, 0.3]}]},
+                "dimensions differ",
+            ),
+            (
+                Modality.EMBED,
+                {"object": "list", "data": [{"embedding": [0.1]}, {"embedding": ["x"]}]},
+                "data[1].embedding is not a non-empty numeric vector",
+            ),
+            (Modality.CLASSIFY, {"data": []}, "Expected 1 classifications, got 0"),
+            (Modality.CLASSIFY, {"data": [{"label": "economics", "probs": []}]}, "data[0].probs"),
+            (Modality.RERANK, {"results": [{"index": 0, "relevance_score": 0.9}]}, "Expected 2 scores, got 1"),
+            (
+                Modality.RERANK,
+                {"results": [{"index": 0, "relevance_score": 0.9}, {"index": 1}]},
+                "results[1].relevance_score is missing",
+            ),
+            (
+                Modality.RERANK,
+                {"results": [{"index": 0, "relevance_score": 0.9}, {"index": 5, "relevance_score": 0.1}]},
+                "results[1].index is out of range",
+            ),
+            (
+                Modality.RERANK,
+                {"results": [{"index": 0, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.1}]},
+                "do not cover every document",
+            ),
+            (Modality.TOKEN_CLASSIFY, {"data": "oops"}, "Expected 1 pooling result, got 0"),
+            (
+                Modality.TOKEN_CLASSIFY,
+                {"data": [{"data": [[0.9, "x"]]}]},
+                "not a list of class-probability vectors",
+            ),
+        ],
+        ids=lambda value: str(value) if isinstance(value, Modality) else "",
+    )
+    def test_fails_on_a_malformed_response(self, service, modality, body, reason):
+        result = self._check(service, modality, body)
+
+        assert not result.success
+        assert reason in result.detail
 
 
 # ---------------------------------------------------------------------------

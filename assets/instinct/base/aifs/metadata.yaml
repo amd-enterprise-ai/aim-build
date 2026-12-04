@@ -1,0 +1,39 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Describes the base image itself, not any one checkpoint.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "AIM base for ECMWF AIFS weather-forecasting models served over HTTP via BentoML on Instinct."
+      documentation: "https://github.com/amd-enterprise-ai/aim-build"
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — ECMWF AIFS weather forecasting (BentoML)"
+      release:
+        notes: >
+          First release. Adds the AIM runtime and the AIFS harness to the AIFS
+          engine image, which serves AIFS Single 2.0 or AIFS ENS 2.0 with
+          anemoi-inference 0.8.3 on ROCm, chosen by AIFS_VARIANT, and holds the
+          BentoML service, ten days of ECMWF Open Data analyses (2026-10-01T00 to
+          2026-10-10T18, 6-hourly) and perturbed ensemble members 1 and 2 at four
+          times. For Single, aim-runtime validate runs 9 checks, benchmark times
+          10 forecasts of 20 six-hour steps, and evaluate runs 3 checks on a
+          120-hour forecast scored against the same analyses. For ENS, validate
+          adds member and seed checks (11), and evaluate adds ensemble-mean RMSE,
+          fair CRPS and spread/skill on a 4-member forecast (7 checks).
+      description:
+        full: >
+          Adds the AIM runtime and the AIFS harness to the AIFS engine image. The
+          harness drives validate, benchmark and evaluate against the running
+          BentoML service over HTTP, using the ECMWF Open Data analyses the engine
+          image holds as initial conditions and as the truth forecasts are scored
+          against. It reads AIFS_VARIANT from its own environment and adds the
+          ensemble checks and scores for AIFS ENS. A model image on top supplies
+          only profiles, the variant settings and config.

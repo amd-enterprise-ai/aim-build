@@ -14,7 +14,7 @@ metadata:
   metric: throughput
   precision: fp4
   primary: true
-  type: unoptimized
+  type: optimized
 engine_args:
   async-scheduling: null
   attention-backend: ROCM_AITER_UNIFIED_ATTN

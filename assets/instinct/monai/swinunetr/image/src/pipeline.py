@@ -90,8 +90,7 @@ def build_network(device: torch.device) -> torch.nn.Module:
     also passes ``img_size=96``; MONAI 1.5 removed that kwarg (input
     spatial extent is now inferred at runtime). The trained weights are
     identical — same depths/num_heads/feature_size — so the bundle's
-    model.pt loads into this constructor verbatim. See agent journal
-    DECISION 2026-05-21T05:56:05Z (risk=medium).
+    model.pt loads into this constructor verbatim.
     """
     return SwinUNETR(
         spatial_dims=3,
@@ -118,7 +117,11 @@ def load_checkpoint(
     Shared between the HTTP service and the internal benchmark script so the
     two never diverge on checkpoint handling.
     """
-    checkpoint = torch.load(str(ckpt_path), map_location=device)
+    # weights_only=True is explicit on purpose: the bundle's model.pt is a plain
+    # tensor state dict (verified to load this way with torch 2.9.1), so the
+    # restricted unpickler is enough and a cached or replaced checkpoint cannot
+    # run code at load time. Do not relax this for unverified files.
+    checkpoint = torch.load(str(ckpt_path), map_location=device, weights_only=True)
     if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
         network.load_state_dict(checkpoint["state_dict"])
     elif isinstance(checkpoint, dict) and "model" in checkpoint:

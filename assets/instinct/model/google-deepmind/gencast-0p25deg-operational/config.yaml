@@ -1,0 +1,18 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Model image: profiles and config only, no code. Built on the GenCast base image.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: silogenai
+  base_repository: aim-instinct-gencast-base
+  base_tag: "2026.25.0"
+specialized: true
+
+dockerfile: assets/instinct/model/google-deepmind/gencast-0p25deg-operational/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  # Own copy of DEPLOYMENT.bentoml.md: its Kubernetes memory value is sized for startup compilation.
+  deployment: assets/instinct/model/google-deepmind/gencast-0p25deg-operational/templates/DEPLOYMENT.md

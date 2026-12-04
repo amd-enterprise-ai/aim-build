@@ -42,6 +42,7 @@ class _Run:
         self.settled = settled
         self.compiling_calls = 0
         self.key: Any = None
+        self.conditioning: tuple[Any, ...] = ()
         self.graph: Any = None
         self.r_noisy: Any = None
         self.times: Any = None
@@ -80,6 +81,9 @@ class ScoreGraph:
         if key != run.key:
             self._local.run = run = _Run(settled=self._compile_count is None)
             run.key = key
+            # The key holds ids. Holding the objects keeps each id unique while the run lasts and keeps the
+            # memory that a captured graph reads alive.
+            run.conditioning = tuple(conditioning.values())
             return self._eager(run, r_noisy, times, conditioning)
         if run.graph is None and not run.settled:
             if run.compiling_calls >= MAX_COMPILING_CALLS:

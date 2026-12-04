@@ -71,7 +71,7 @@ def _structure_text(body: str) -> str:
     return payload["structures"][0]["content"]
 
 
-@pytest.mark.parametrize("path", ["/healthz", "/health"])
+@pytest.mark.parametrize("path", ["/healthz", "/readyz", "/health"])
 def test_health_endpoints_return_200(service_url, path):
     with urllib.request.urlopen(f"{service_url}{path}", timeout=30) as resp:
         assert resp.status == 200

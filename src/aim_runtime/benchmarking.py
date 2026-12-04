@@ -30,7 +30,9 @@ from aim_common.engine_args import (
     engine_flag_enabled,
     tokenizer_mode_from_engine_args,
 )
-from aim_runtime.benchmark_suites import select_benchmark_suite
+from aim_common.object_model import Modality
+from aim_runtime.benchmark_suites import PACKAGED_CONFIG_PATH, pooling_max_input_len, resolve_suite_name
+from aim_runtime.pooling import POOLING_ENDPOINTS
 from aim_runtime.utils import read_yaml
 
 logger = logging.getLogger(__name__)
@@ -118,17 +120,19 @@ class AIMBenchmark:
         timeout_seconds: int = 30,
         config_file: str = None,
         engine_args: Optional[Mapping[str, Any]] = None,
+        modality: Modality = Modality.GENERATE,
     ):
         self.timeout_seconds = timeout_seconds
+        self.modality = modality
         self.profile_id = os.getenv("AIM_PROFILE_ID") or os.getenv("PROFILE_ID")
         self.accelerator_type = os.getenv("AIM_ACCELERATOR_TYPE", "gpu").lower()
         self.accelerator_count = None
         if self.profile_id:
             match = re.search(r"-tp(\d+)-", self.profile_id)
             self.accelerator_count = int(match.group(1)) if match else None
-        self.config = self._load_config(config_file)
         self._engine_args = engine_args
         self._engine_args_resolved = engine_args is not None
+        self.config = self._load_config(config_file)
 
         parsed_url = urlparse(service_url)
 
@@ -154,7 +158,7 @@ class AIMBenchmark:
     def _load_config(self, config_file: str = None) -> Dict[str, Any]:
         """Load benchmark configuration from YAML file."""
         if config_file is None:
-            config_path = Path(__file__).parent / "benchmark-config.yaml"
+            config_path = PACKAGED_CONFIG_PATH
         else:
             config_path = Path(config_file)
 
@@ -165,40 +169,13 @@ class AIMBenchmark:
 
         logger.info(f"Loaded benchmark config from {config_path}")
 
-        # Parse config_suites format
-        # Allow environment variable to override active_config from YAML
-        active_config = os.getenv("ACTIVE_SUITE")
-        if active_config:
-            logger.info(f"Using explicitly provided suite: '{active_config}'")
-
-        # If active_config is empty or not provided, auto-select from the first
-        # matching accelerator rule.
-        if not active_config:
-            rules = raw_config.get("suite_selection")
-            active_config = select_benchmark_suite(
-                rules,
-                accelerator_type=self.accelerator_type,
-                accelerator_count=self.accelerator_count,
-            )
-            if active_config:
-                logger.info(
-                    "Auto-selected suite '%s' for accelerator type '%s' and count %s",
-                    active_config,
-                    self.accelerator_type,
-                    self.accelerator_count,
-                )
-            elif rules:
-                logger.warning(
-                    "No suite rule found for accelerator type '%s' and count %s, using default",
-                    self.accelerator_type,
-                    self.accelerator_count,
-                )
-            else:
-                active_config = self._select_legacy_count_suite(raw_config)
-
-        if not active_config:
-            active_config = raw_config.get("active_config", "default_opt")
-            logger.info(f"Using default suite from config: '{active_config}'")
+        active_config = resolve_suite_name(
+            raw_config,
+            requested=os.getenv("ACTIVE_SUITE"),
+            accelerator_type=self.accelerator_type,
+            accelerator_count=self.accelerator_count,
+            modality=self.modality.value,
+        )
 
         config_suites = raw_config.get("config_suites", {})
 
@@ -212,6 +189,7 @@ class AIMBenchmark:
         # Convert tuples to benchmark_configs
         suite = config_suites[active_config]
         benchmark_configs = []
+        max_input_len = pooling_max_input_len(self.modality, self.engine_args) if self.modality.is_pooling else None
 
         for i, params in enumerate(suite, 1):
             if not isinstance(params, list) or len(params) != 4:
@@ -220,6 +198,9 @@ class AIMBenchmark:
                 )
 
             isl, osl, conc, np = params
+            if max_input_len is not None and isl > max_input_len:
+                logger.info("Skipping config with input length %s above max-model-len %s", isl, max_input_len)
+                continue
             config = {
                 "name": f"isl{isl}_osl{osl}_conc{conc}_np{np}",
                 "input_seq_len": isl,
@@ -299,32 +280,6 @@ class AIMBenchmark:
 
         logger.info("Resolved engine args for benchmark flags from profile '%s'", profile.profile_id)
         return dict(profile.engine_args or {})
-
-    def _select_legacy_count_suite(self, raw_config: Dict[str, Any]) -> str | None:
-        """Select from ``accelerator_count_suite_map``, the schema that preceded ``suite_selection``.
-
-        A config file written against the released schema is still a supported input to
-        ``benchmark --config``, so honour its mapping rather than falling through to
-        ``active_config`` and silently measuring a different workload.
-        """
-        legacy_map = raw_config.get("accelerator_count_suite_map")
-        if not legacy_map:
-            return None
-
-        logger.warning(
-            "'accelerator_count_suite_map' is deprecated. Replace it with 'suite_selection' rules matching "
-            "'accelerator_count'; support for the old key will be removed in a future release."
-        )
-
-        if not self.accelerator_count:
-            return None
-
-        suite = legacy_map.get(self.accelerator_count)
-        if suite:
-            logger.info("Auto-selected suite '%s' based on accelerator count %s", suite, self.accelerator_count)
-        else:
-            logger.warning("No suite mapping found for accelerator count %s, using default", self.accelerator_count)
-        return suite
 
     def _parse_benchmark_output(self, output: str) -> Dict[str, Any]:
         """Parse vLLM benchmark output using regex patterns from Jenkins pipeline."""
@@ -434,6 +389,10 @@ class AIMBenchmark:
         host = settings["service_host"]
         port = settings["service_port"]
 
+        pooling = POOLING_ENDPOINTS.get(self.modality)
+        dataset_name = settings.get("dataset_name", "random")
+        if pooling and pooling.bench_dataset and dataset_name == "random":
+            dataset_name = pooling.bench_dataset
         cmd = [
             "vllm",
             "bench",
@@ -441,17 +400,13 @@ class AIMBenchmark:
             "--model",
             model_name,
             "--dataset-name",
-            settings.get("dataset_name", "random"),
+            dataset_name,
             "--random-input-len",
             str(config["input_seq_len"]),
-            "--random-output-len",
-            str(config["output_seq_len"]),
             "--max-concurrency",
             str(config["concurrency"]),
             "--num-prompts",
             str(config["num_prompts"]),
-            "--percentile-metrics",
-            settings.get("percentile_metrics", "ttft,tpot,itl,e2el"),
             "--metric-percentiles",
             settings.get("metric_percentiles", "75,90,99"),
             "--host",
@@ -460,8 +415,28 @@ class AIMBenchmark:
             str(port),
         ]
 
-        if settings.get("ignore_eos", True):
-            cmd.append("--ignore-eos")
+        if pooling:
+            cmd.extend(
+                [
+                    "--backend",
+                    pooling.bench_backend,
+                    "--endpoint",
+                    pooling.bench_endpoint,
+                    "--percentile-metrics",
+                    settings.get("pooling_percentile_metrics", "e2el"),
+                ]
+            )
+        else:
+            cmd.extend(
+                [
+                    "--random-output-len",
+                    str(config["output_seq_len"]),
+                    "--percentile-metrics",
+                    settings.get("percentile_metrics", "ttft,tpot,itl,e2el"),
+                ]
+            )
+            if settings.get("ignore_eos", True):
+                cmd.append("--ignore-eos")
 
         num_warmups = self._num_warmups(settings)
         if num_warmups > 0:

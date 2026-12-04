@@ -20,14 +20,19 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, Iterator
+from unittest.mock import Mock
 
 import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src/smiles_validation_pool.py"
+
+# Upper bound for the reaping-race handshakes
+RACE_STEP_TIMEOUT_SECONDS = 2.0
 
 ALPHABET = ["cco", "CCO", "c1ccccc1", "C1CCCCC1", "XBAD", "(", "", "QQ1", "N#N", "cc(C)O", "o=c", "CCN"]
 
@@ -206,6 +211,121 @@ def test_shutdown_reaps_all_workers_and_is_idempotent(pool_module: ModuleType) -
     assert multiprocessing.active_children() == []
     with pytest.raises(pool_module.ValidationPoolError):
         started.validate(["CCO"], False)
+
+
+@pytest.mark.parametrize(
+    ("exit_times", "expected_signals", "expected_elapsed"),
+    [
+        ([1.0, 2.0, 3.0, 4.0], [], 4.0),
+        (
+            [1.0, 6.0, 6.5, None],
+            [("terminate", 1, 5.0), ("terminate", 2, 5.0), ("terminate", 3, 5.0), ("kill", 3, 7.0)],
+            7.0,
+        ),
+    ],
+)
+def test_shutdown_waits_for_all_workers_before_escalating(
+    pool_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_times: list[float | None],
+    expected_signals: list[tuple[str, int, float]],
+    expected_elapsed: float,
+) -> None:
+    now = 0.0
+    signals: list[tuple[str, int, float]] = []
+    workers = [Mock(sentinel=i) for i in range(len(exit_times))]
+    for i, worker in enumerate(workers):
+        worker.terminate.side_effect = lambda i=i: signals.append(("terminate", i, now))
+        worker.kill.side_effect = lambda i=i: signals.append(("kill", i, now))
+
+    def wait(sentinels: list[int], timeout: float) -> list[int]:
+        nonlocal now
+        ready = [
+            (exit_at, sentinel)
+            for sentinel in sentinels
+            if (exit_at := exit_times[sentinel]) is not None and exit_at <= now + timeout
+        ]
+        if ready:
+            now, sentinel = min(ready)
+            return [sentinel]
+        now += timeout
+        return []
+
+    executor = Mock()
+    executor._processes = dict(enumerate(workers))
+    executor._executor_manager_thread = Mock(**{"is_alive.return_value": False})
+    pool = pool_module.ValidationPool(len(workers))
+    pool._executor = executor
+    # Update these stand-ins if shutdown starts using additional os, time, or multiprocessing APIs.
+    monkeypatch.setattr(pool_module, "os", SimpleNamespace(dup=lambda sentinel: sentinel, close=lambda _: None))
+    monkeypatch.setattr(pool_module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(pool_module, "multiprocessing", SimpleNamespace(connection=SimpleNamespace(wait=wait)))
+
+    pool.shutdown()
+
+    assert signals == expected_signals
+    assert now == expected_elapsed
+
+
+def test_shutdown_returns_when_killed_worker_is_not_reaped(
+    pool_module: ModuleType, caplog: pytest.LogCaptureFixture
+) -> None:
+    manager = Mock(**{"is_alive.return_value": True})
+    executor = Mock(_processes={}, _executor_manager_thread=manager)
+    pool = pool_module.ValidationPool(2)
+    pool._executor = executor
+
+    pool.shutdown()
+
+    manager.join.assert_called_once_with(timeout=pool_module.REAP_TIMEOUT_SECONDS)
+    assert "not reaped" in caplog.text
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the worker-reaping race uses POSIX waitpid")
+def test_shutdown_waits_for_reaped_worker_to_be_recorded(pool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    executor = pool._executor
+    assert executor is not None
+    manager = executor._executor_manager_thread
+    assert manager is not None
+    worker = next(iter(executor._processes.values()))
+    pid = worker.pid
+    assert pid is not None
+    caller = threading.current_thread()
+    manager_reaped = threading.Event()
+    release_manager = threading.Event()
+    manager_timed_out = threading.Event()
+    original_waitpid = os.waitpid
+    original_manager_join = manager.join
+
+    # Pause the manager after waitpid succeeds but before multiprocessing records the exit.
+    def waitpid_with_delayed_bookkeeping(child_pid: int, options: int) -> tuple[int, int]:
+        if child_pid == pid and threading.current_thread() is caller:
+            assert manager_reaped.wait(timeout=RACE_STEP_TIMEOUT_SECONDS), "executor did not reap the worker"
+        result = original_waitpid(child_pid, options)
+        if child_pid == pid and threading.current_thread() is manager and result[0] == pid:
+            manager_reaped.set()
+            if not release_manager.wait(timeout=RACE_STEP_TIMEOUT_SECONDS):
+                manager_timed_out.set()
+        return result
+
+    # Allow bookkeeping to finish when shutdown waits for the manager.
+    def join_manager(timeout: float | None = None) -> None:
+        release_manager.set()
+        original_manager_join(timeout)
+
+    monkeypatch.setattr(os, "waitpid", waitpid_with_delayed_bookkeeping)
+    monkeypatch.setattr(manager, "join", join_manager)
+    try:
+        pool.shutdown()
+        assert manager_reaped.is_set()
+        active_children = multiprocessing.active_children()
+        assert not manager_timed_out.is_set()
+        assert worker not in active_children
+    finally:
+        release_manager.set()
+        executor.shutdown(wait=False, cancel_futures=True)
+        original_manager_join(timeout=RACE_STEP_TIMEOUT_SECONDS)
+        assert not manager.is_alive(), "executor manager did not stop"
 
 
 def test_start_failure_is_an_error_and_leaves_no_process(

@@ -103,30 +103,24 @@ The following profiles are available for this model:
 
 |Profile| Accelerator model |Precision|Engine|Accelerator count|Metric|Type|
 |-------|-------------------|---------|------|---------|------|----|
-|vllm-mi250x-mxfp4-tp2-latency|MI250X|fp4|vllm|2|latency|unoptimized|
-|vllm-mi250x-mxfp4-tp2-throughput|MI250X|fp4|vllm|2|throughput|unoptimized|
-|vllm-mi250x-mxfp4-tp4-latency|MI250X|fp4|vllm|4|latency|unoptimized|
-|vllm-mi250x-mxfp4-tp4-throughput|MI250X|fp4|vllm|4|throughput|unoptimized|
-|vllm-mi250x-mxfp4-tp8-latency|MI250X|fp4|vllm|8|latency|unoptimized|
-|vllm-mi250x-mxfp4-tp8-throughput|MI250X|fp4|vllm|8|throughput|unoptimized|
-|vllm-mi300x-mxfp4-tp1-latency|MI300X|fp4|vllm|1|latency|unoptimized|
-|vllm-mi300x-mxfp4-tp1-throughput|MI300X|fp4|vllm|1|throughput|unoptimized|
-|vllm-mi300x-mxfp4-tp2-latency|MI300X|fp4|vllm|2|latency|unoptimized|
-|vllm-mi300x-mxfp4-tp2-throughput|MI300X|fp4|vllm|2|throughput|unoptimized|
-|vllm-mi325x-mxfp4-tp1-latency|MI325X|fp4|vllm|1|latency|unoptimized|
-|vllm-mi325x-mxfp4-tp1-throughput|MI325X|fp4|vllm|1|throughput|unoptimized|
-|vllm-mi325x-mxfp4-tp2-latency|MI325X|fp4|vllm|2|latency|unoptimized|
-|vllm-mi325x-mxfp4-tp2-throughput|MI325X|fp4|vllm|2|throughput|unoptimized|
+|vllm-mi300x-mxfp4-tp1-latency|MI300X|fp4|vllm|1|latency|optimized|
+|vllm-mi300x-mxfp4-tp1-throughput|MI300X|fp4|vllm|1|throughput|optimized|
+|vllm-mi300x-mxfp4-tp2-latency|MI300X|fp4|vllm|2|latency|optimized|
+|vllm-mi300x-mxfp4-tp2-throughput|MI300X|fp4|vllm|2|throughput|optimized|
+|vllm-mi325x-mxfp4-tp1-latency|MI325X|fp4|vllm|1|latency|optimized|
+|vllm-mi325x-mxfp4-tp1-throughput|MI325X|fp4|vllm|1|throughput|optimized|
+|vllm-mi325x-mxfp4-tp2-latency|MI325X|fp4|vllm|2|latency|optimized|
+|vllm-mi325x-mxfp4-tp2-throughput|MI325X|fp4|vllm|2|throughput|optimized|
 |vllm-mi350p-mxfp4-tp1-latency|MI350P|fp4|vllm|1|latency|optimized|
 |vllm-mi350p-mxfp4-tp1-throughput|MI350P|fp4|vllm|1|throughput|optimized|
-|vllm-mi350x-mxfp4-tp1-latency|MI350X|fp4|vllm|1|latency|unoptimized|
-|vllm-mi350x-mxfp4-tp1-throughput|MI350X|fp4|vllm|1|throughput|unoptimized|
-|vllm-mi350x-mxfp4-tp2-latency|MI350X|fp4|vllm|2|latency|unoptimized|
-|vllm-mi350x-mxfp4-tp2-throughput|MI350X|fp4|vllm|2|throughput|unoptimized|
-|vllm-mi355x-mxfp4-tp1-latency|MI355X|fp4|vllm|1|latency|unoptimized|
-|vllm-mi355x-mxfp4-tp1-throughput|MI355X|fp4|vllm|1|throughput|unoptimized|
-|vllm-mi355x-mxfp4-tp2-latency|MI355X|fp4|vllm|2|latency|unoptimized|
-|vllm-mi355x-mxfp4-tp2-throughput|MI355X|fp4|vllm|2|throughput|unoptimized|
+|vllm-mi350x-mxfp4-tp1-latency|MI350X|fp4|vllm|1|latency|optimized|
+|vllm-mi350x-mxfp4-tp1-throughput|MI350X|fp4|vllm|1|throughput|optimized|
+|vllm-mi350x-mxfp4-tp2-latency|MI350X|fp4|vllm|2|latency|optimized|
+|vllm-mi350x-mxfp4-tp2-throughput|MI350X|fp4|vllm|2|throughput|optimized|
+|vllm-mi355x-mxfp4-tp1-latency|MI355X|fp4|vllm|1|latency|optimized|
+|vllm-mi355x-mxfp4-tp1-throughput|MI355X|fp4|vllm|1|throughput|optimized|
+|vllm-mi355x-mxfp4-tp2-latency|MI355X|fp4|vllm|2|latency|optimized|
+|vllm-mi355x-mxfp4-tp2-throughput|MI355X|fp4|vllm|2|throughput|optimized|
 
 The columns should be read as follows:
 * **Profile**: Name of the deployment profile.
@@ -145,14 +139,7 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: Apache-2.0, MIT.
-
-
-
 This model does not require a Hugging Face authentication.
-
-

@@ -61,6 +61,7 @@ CSV_COLUMNS = (
     "num_samples_available",
     "num_fewshot",
     "higher_is_better",
+    "diagnostic",
 )
 
 
@@ -102,6 +103,9 @@ class TaskScore:
     #: Other metrics the same task reported, kept as detail so the headline value
     #: stays unambiguous.
     extra_metrics: Mapping[str, float] = field(default_factory=dict)
+    #: A check of the serving rather than a measure of the model, such as agreement
+    #: with a reference implementation: reported, but never the run's headline.
+    diagnostic: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +121,7 @@ class TaskScore:
             "num_fewshot": self.num_fewshot,
             "higher_is_better": self.higher_is_better,
             "extra_metrics": dict(self.extra_metrics),
+            "diagnostic": self.diagnostic,
         }
 
 
@@ -154,8 +159,8 @@ class EvaluationResults:
 
     @property
     def primary(self) -> TaskScore | None:
-        """The score the run is summarised by: the first task reported."""
-        return self.tasks[0] if self.tasks else None
+        """The score the run is summarised by: the first task reported that is not a diagnostic."""
+        return next((task for task in self.tasks if not task.diagnostic), None)
 
     @property
     def accuracy(self) -> float | None:

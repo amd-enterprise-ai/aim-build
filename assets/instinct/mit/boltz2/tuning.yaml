@@ -33,22 +33,13 @@
 #   validation_alias, so the env var can still override it at runtime; the AIM
 #   only no longer asks the Tuner to. Two independent reasons:
 #
-#   1. HAZARD. /v1/inference is a plain `def` @bentoml.api handler. BentoML 1.4.35
-#      (the pin in image/pyproject.toml) runs a sync handler off the event loop
-#      with `anyio.to_thread.run_sync(...)` (src/_bentoml_impl/server/app.py), so
-#      the handler runs on an AnyIO worker thread, not the main thread. torch
-#      spawns DataLoader workers with the default multiprocessing context, which
-#      on Linux + CPython 3.12 is `fork`. Forking from a non-main thread of a
-#      multi-threaded process is the documented deadlock shape. There is no
-#      recovery: traffic.timeout cancels an asyncio task, which cannot kill an
-#      OS thread, and the freed capacity token lets the next request barge in
-#      (bentoml/BentoML#5642). torch creates no process only at exactly 0
-#      (_SingleProcessDataLoaderIter), so 1 forks as much as 4.
+#   1. HAZARD. /v1/inference is a plain `def` @bentoml.api handler, so it runs
+#      on a worker thread. A DataLoader fork from a non-main thread can
+#      deadlock, and traffic.timeout cannot reclaim a stuck handler thread.
+#      torch forks for any value >= 1.
 #
-#   2. VALUE. boltz 2.2.1's Boltz2InferenceDataModule.predict_dataloader builds a
-#      batch_size=1 DataLoader over a dataset whose length is the manifest record
-#      count, and runner.py submits exactly one input per request. One item means
-#      extra workers have nothing to overlap and only pay fork + IPC.
+#   2. VALUE. One input per request gives one batch, so extra workers only
+#      pay fork + IPC.
 #
 #   Upstream `boltz predict` defaults to num_workers=2. That deviation is
 #   declared in tests/references/boltz_cli_defaults.json and asserted by the

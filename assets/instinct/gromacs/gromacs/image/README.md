@@ -122,7 +122,7 @@ checkpoint into `.work/` and the container exits `128+N`; a child that ignores t
 Results of an interrupted run are not published (no `DONE`).
 
 Resume: start the container again with the same `$AIM_OUTPUT_PATH`. When `.work/md.cpt` exists, the runner passes it to
-mdrun with `-cpi` and mdrun continues from the checkpoint, appending to `.work/md.*`; the run then completes as usual. The runner passes `-cpi` explicitly because without it `mdrun -deffnm md` starts a new run from step 0 even when `md.cpt` exists (tested with GROMACS 2026.4 on CPU after SIGTERM and SIGKILL, thread-MPI binary only). Resume also needs `md.log` and `md.edr` from the earlier run to still be present in `.work`, and `-nsteps` counts total steps from step 0, so a resumed run does the remaining steps. mdrun writes a checkpoint every 15 minutes, so
+mdrun with `-cpi` and mdrun continues from the checkpoint, appending to `.work/md.*`; the run then completes as usual. The runner passes `-cpi` explicitly because without it `mdrun -deffnm md` starts a new run from step 0 even when `md.cpt` exists (tested with GROMACS 2026.4 on CPU after SIGTERM and SIGKILL, thread-MPI binary only). Resume also needs `md.log` and `md.edr` from the earlier run to still be present in `.work`. mdrun writes a checkpoint every 15 minutes, so
 a hard kill loses at most that. Without a surviving `.work/` directory the run starts from step 0. A directory that
 already contains a finished run is overwritten by the next successful run, which also removes the `md.*` files of the earlier run that it did not produce (for example an old `md.xtc`). There is no wall-clock limit; bound a run
 with `nsteps`.

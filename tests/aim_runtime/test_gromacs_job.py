@@ -627,89 +627,58 @@ def test_single_gpu_default_unchanged(tmp_path):
 # ---------------------------------------------------------------- CI inputs (job-profile CI)
 
 CI_INPUT = ASSET / "image/tests/ci-input"
-_ci_saved = sys.path[:]
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
-try:
-    import job_profile_check  # noqa: E402  (standard library and yaml only, so no module shadowing)
-finally:
-    sys.path[:] = _ci_saved
 
 
-def _ci_env(case: str) -> dict[str, str]:
-    """Environment the CI gives the image for a case: profile env_vars and engine_args, then the case env."""
-    profile = ASSET / "profiles/job-mi300x-fp32-tp1-throughput.yaml"
-    env_file = CI_INPUT / f"{case}.env.yaml"
-    case_env = (
-        {k: str(v) for k, v in (yaml.safe_load(env_file.read_text()) or {}).items()} if env_file.is_file() else {}
-    )
-    env = job_profile_check.job_settings_env(profile, case_env)
-    env.update({"AIM_ACCELERATOR_COUNT": "1", "AIM_ACCELERATOR_MODEL": "MI300X"})
-    return env
-
-
-def test_ci_small_env_overrides_nsteps_key_by_key():
-    """docs/engine-args-override.md: the case's AIM_ENGINE_ARGS wins per key, the profile's other keys stay."""
-    env = _ci_env("small")
-    merged = json.loads(env["AIM_ENGINE_ARGS"])
-    assert merged["nstlist"] == 200 and merged["ntmpi"] == 1  # from the profile
-    assert 0 <= merged["nsteps"] <= 1000  # from small.env.yaml, a few steps (the profile has -2 = whole .tpr run)
-    args = entrypoint.resolve_settings([], env, detected_gpus=0)
-    assert (args.nsteps, args.nstlist, args.ntmpi) == (merged["nsteps"], 200, 1)
-    # the command line still wins over AIM_ENGINE_ARGS
-    assert entrypoint.resolve_settings(["--nsteps", "7"], env, detected_gpus=0).nsteps == 7
-
-
-def test_ci_profile_env_vars_do_not_conflict_with_runner_defaults(monkeypatch):
-    """runner.py uses setdefault, so a profile env_var wins; check the profile values equal the defaults."""
-    env = _ci_env("small")
-    for key, value in yaml.safe_load((ASSET / "profiles/job-mi300x-fp32-tp1-throughput.yaml").read_text())[
-        "env_vars"
-    ].items():
+def test_profile_env_vars_do_not_conflict_with_runner_defaults(monkeypatch):
+    """runner.py uses setdefault, so the profile values must equal the defaults."""
+    profile_env = yaml.safe_load((ASSET / "profiles/job-mi300x-fp32-tp1-throughput.yaml").read_text())["env_vars"]
+    for key, value in profile_env.items():
         monkeypatch.delenv(key, raising=False)
-        assert env[key] == value
         assert runner._build_gmx_env(24)[key] == value
 
 
 def _stage_and_run(tmp_path, monkeypatch, case, input_dir):
-    """Run the real entrypoint on a staged input with a fake gmx, as the CI wrapper would; return (rc, outcome)."""
+    """Run the real entrypoint on a staged case input with a fake gmx."""
     out = tmp_path / "artifacts/output"
     os.environ["FAKE_MODE"] = "tprcheck"
-    environ = {**_ci_env(case), "AIM_INPUT_PATH": str(input_dir), "AIM_OUTPUT_PATH": str(out)}
+    env_file = CI_INPUT / f"{case}.env.yaml"
+    case_env = (
+        {str(key): str(value) for key, value in (yaml.safe_load(env_file.read_text()) or {}).items()}
+        if env_file.is_file()
+        else {}
+    )
+    environ = {
+        **case_env,
+        "AIM_ACCELERATOR_COUNT": "1",
+        "AIM_ACCELERATOR_MODEL": "MI300X",
+        "AIM_INPUT_PATH": str(input_dir),
+        "AIM_OUTPUT_PATH": str(out),
+    }
     rc = entrypoint.main([], environ)
-    files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
-    return rc, job_profile_check.CaseOutcome(exit_code=rc, output_files=files), out
+    return rc, out
 
 
-def test_ci_broken_case_exits_nonzero_with_log(tmp_path, fake_gmx, monkeypatch):
+def test_broken_case_exits_nonzero_with_log(tmp_path, fake_gmx, monkeypatch):
     # A fake gmx stands in for mdrun, which rejects a file that is not a run input.
     assert (CI_INPUT / "broken").is_dir()
-    rc, outcome, out = _stage_and_run(tmp_path, monkeypatch, "broken", CI_INPUT / "broken")
+    rc, out = _stage_and_run(tmp_path, monkeypatch, "broken", CI_INPUT / "broken")
     assert 1 <= rc < 128
-    assert all(c["success"] for c in job_profile_check.evaluate_case("broken", outcome)), outcome
     assert "Fatal error" in (out / "gromacs.log").read_text()
 
 
-def test_ci_broken_case_without_tpr_exits_1_with_log(tmp_path, fake_gmx, monkeypatch):
+def test_broken_case_without_tpr_exits_1_with_log(tmp_path, fake_gmx, monkeypatch):
     empty = tmp_path / "in"
     empty.mkdir()
-    rc, outcome, _ = _stage_and_run(tmp_path, monkeypatch, "broken", empty)
+    rc, out = _stage_and_run(tmp_path, monkeypatch, "broken", empty)
     assert rc == 1
-    assert all(c["success"] for c in job_profile_check.evaluate_case("broken", outcome))
+    assert "TPR file not found" in (out / "gromacs.log").read_text()
 
 
-def test_ci_small_case_runs_few_steps_and_populates_output(tmp_path, fake_gmx, monkeypatch):
+def test_small_case_runs_and_populates_output(tmp_path, fake_gmx, monkeypatch):
     staged = tmp_path / "in"
     staged.mkdir()
     (staged / "run.tpr").write_bytes(b"\x00\x00\x00\x0dsynthetic stand-in for the real run.tpr")
-    rc, outcome, out = _stage_and_run(tmp_path, monkeypatch, "small", staged)
+    rc, out = _stage_and_run(tmp_path, monkeypatch, "small", staged)
     assert rc == 0
-    assert all(c["success"] for c in job_profile_check.evaluate_case("small", outcome)), outcome
-    nsteps = json.loads(_ci_env("small")["AIM_ENGINE_ARGS"])["nsteps"]
+    nsteps = json.loads(yaml.safe_load((CI_INPUT / "small.env.yaml").read_text())["AIM_ENGINE_ARGS"])["nsteps"]
     assert f"-nsteps {nsteps}" in (out / "md.argv").read_text()
-
-
-def test_ci_input_layout():
-    assert (CI_INPUT / "small.env.yaml").is_file() and (CI_INPUT / "broken/run.tpr").is_file()
-    size = (CI_INPUT / "small/run.tpr").stat().st_size if (CI_INPUT / "small/run.tpr").is_file() else 0
-    # small/run.tpr is generated on a node with gmx (see ci-input/README.md); once present it must fit the CI limit
-    assert size <= 140_000

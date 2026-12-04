@@ -66,26 +66,19 @@ No profiles are currently available for this AIM.
 ## Getting Started
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
-
 {% if terms_of_use.defined %}
 
 # Terms of Use
 
   {% if terms_of_use.licenses_defined %}
-
 This AIM can be used in accordance with the following licenses: {{ terms_of_use.licenses }}.
-
   {% endif %}
-
   {% if terms_of_use.hf_token_defined %}
-
     {% if terms_of_use.hf_token %}
 This model requires a Hugging Face authentication. See instructions on how to get a Hugging Face token [here](https://huggingface.co/docs/hub/en/security-tokens).
 To run AIM with this model, set the `HF_TOKEN` environment variable with your Hugging Face token value.
     {% else %}
 This model does not require a Hugging Face authentication.
     {% endif %}
-
   {% endif %}
-
 {% endif %}

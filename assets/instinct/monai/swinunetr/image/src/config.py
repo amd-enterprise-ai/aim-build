@@ -64,6 +64,9 @@ LOGGER.info(
 # ---------------------------------------------------------------------------
 # Fixed 14-channel output (background + 13 abdominal organs) from the
 # bundle's metadata.json `network_data_format.outputs.pred.channel_def`.
+# Deliberate deviations from the bundle's strings: 3 is "Left Kidney" (the
+# bundle has the typo "Left Kideny") and 9 is "inferior vena cava" (the bundle
+# has "IVC").
 CHANNEL_DEF: dict[int, str] = {
     0: "background",
     1: "spleen",
@@ -74,7 +77,7 @@ CHANNEL_DEF: dict[int, str] = {
     6: "Liver",
     7: "Stomach",
     8: "Aorta",
-    9: "IVC",
+    9: "inferior vena cava",
     10: "Portal and Splenic Veins",
     11: "Pancreas",
     12: "Right adrenal gland",

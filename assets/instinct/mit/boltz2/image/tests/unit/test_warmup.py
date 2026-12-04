@@ -132,7 +132,7 @@ def test_run_warmup_records_steps_compiles_and_a_baseline():
     fake = _FakeCompiler()
     report = run_warmup(fake.predict, warmup_requests(), fake.status_fn, WarmupReport())
 
-    assert report.state == STATE_DONE and report.settled
+    assert report.state == STATE_DONE
     assert [s["name"] for s in report.steps] == ["warmup_128", "warmup_128_msa3", "warmup_400", "warmup_400_msa3"]
     assert report.steps[0]["compiles"]["transition"] == 2
     assert report.compiles_during_warmup["transition"]["successful_compiles"] == 8
@@ -181,15 +181,9 @@ def test_failed_warmup_is_recorded_and_does_not_raise(mode):
         error_result_on="warmup_400_msa3" if mode == "error_result" else None,
     )
     report = run_warmup(fake.predict, warmup_requests(), fake.status_fn, WarmupReport())
-    assert report.state == STATE_FAILED and report.settled
+    assert report.state == STATE_FAILED
     assert report.error
     assert [s["name"] for s in report.steps] == ["warmup_128", "warmup_128_msa3", "warmup_400"]
-
-
-def test_report_is_not_settled_until_the_warmup_ends():
-    assert not WarmupReport().settled  # pending
-    assert WarmupReport(state=STATE_DISABLED).settled
-    assert not WarmupReport(state=warmup.STATE_RUNNING).settled
 
 
 # --------------------------------------------------------------------------- #
@@ -312,7 +306,7 @@ def test_the_affinity_model_is_loaded_with_the_optimizations_setting(monkeypatch
     assert seen["optimizations"] is True
 
 
-def test_failed_warmup_keeps_the_service_ready_and_reports_the_error(monkeypatch, tmp_path):
+def test_failed_warmup_keeps_the_service_not_ready_and_reports_the_error(monkeypatch, tmp_path, caplog):
     service, _ = _service(monkeypatch, tmp_path)
 
     def failing(**kwargs):
@@ -321,7 +315,8 @@ def test_failed_warmup_keeps_the_service_ready_and_reports_the_error(monkeypatch
     monkeypatch.setattr(service, "run_boltz2_prediction", failing)
     svc = service.Boltz2Prediction.inner()
     svc._warm_up()  # noqa: SLF001
-    assert svc.__is_ready__() is True
+    assert svc.__is_ready__() is False
+    assert "The service stays not ready" in caplog.text
     info = svc._runtime_info()["warmup"]  # noqa: SLF001
     assert info["state"] == STATE_FAILED and "gpu gone" in info["error"]
 
@@ -366,7 +361,7 @@ def test_a_failed_affinity_warmup_is_reported_after_the_structure_steps(monkeypa
     info = svc._runtime_info()["warmup"]  # noqa: SLF001
     assert info["state"] == STATE_FAILED and "no affinity" in info["error"]
     assert len(info["steps"]) == 4
-    assert svc.__is_ready__() is True
+    assert svc.__is_ready__() is False
 
 
 def _affinity_service(monkeypatch, tmp_path, *, compile_affinity):

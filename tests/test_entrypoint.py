@@ -9,6 +9,7 @@ Tests for entrypoint CLI functionality.
 import json
 import logging
 import os
+import threading
 from unittest.mock import Mock, patch
 
 import pytest
@@ -16,6 +17,7 @@ from click.testing import CliRunner
 
 import entrypoint
 from aim_common import Engine, Precision
+from aim_common.object_model import Modality
 from aim_runtime.accelerator_detector import AcceleratorDetectionResult
 from aim_runtime.config import AIMConfig
 from aim_runtime.harness import HarnessResult
@@ -388,6 +390,65 @@ class TestValidateCommand:
         assert stub_validate.call_args.args[0].service_url == f"http://localhost:{mock_config.port}"
         mock_process.send_signal.assert_called_once()
 
+    def test_validate_hands_the_harness_control_of_a_server_it_started(self, mock_config, runner, stub_validate):
+        from aim_runtime.harness import SERVER_CONTROL_KEY
+
+        with (
+            patch("entrypoint.AIMConfig.from_environment", return_value=mock_config),
+            patch("entrypoint._start_server_in_background", return_value=Mock()),
+            patch("entrypoint._wait_for_harness_readiness"),
+        ):
+            runner.invoke(cli, ["validate"])
+
+        control = stub_validate.call_args.args[0].extra[SERVER_CONTROL_KEY]
+        assert control.url == f"http://localhost:{mock_config.port}"
+
+    def test_validate_gives_no_server_control_for_an_external_service(self, runner, stub_validate):
+        from aim_runtime.harness import SERVER_CONTROL_KEY
+
+        with patch("entrypoint._wait_for_harness_readiness"):
+            runner.invoke(cli, ["validate", "--service-url", "http://localhost:8000"])
+
+        assert SERVER_CONTROL_KEY not in stub_validate.call_args.args[0].extra
+
+    def test_restart_uses_the_same_start_as_the_first_server(self, mock_config, runner, mocker):
+        """A restart launches the engine the same way as the first start."""
+
+        def restart_once(config):
+            config.extra["server_control"].restart({"AIM_ADAPTER_MODE": "dynamic"})
+            from aim_runtime.harness import HarnessResult
+
+            return HarnessResult(success=True, summary="ok")
+
+        first, second = Mock(), Mock()
+        first.poll.return_value = None
+        second.poll.return_value = None
+        started = []
+
+        def start(_config):
+            started.append(os.environ.get("AIM_ADAPTER_MODE"))
+            return first if len(started) == 1 else second
+
+        mocker.patch("aim_runtime.harness.vllm_harness.VLLMHarness.validate", side_effect=restart_once)
+        mocker.patch("entrypoint.AIMConfig.from_environment", return_value=mock_config)
+        mocker.patch("entrypoint._start_server_in_background", side_effect=start)
+        wait = mocker.patch("entrypoint._wait_for_harness_readiness")
+        release = mocker.patch("aim_runtime.harness.server_control._wait_for_server_release")
+        mocker.patch("aim_runtime.harness.server_control._read_vram_used", return_value=[512])
+        os.environ.pop("AIM_ADAPTER_MODE", None)
+
+        result = runner.invoke(cli, ["validate"])
+
+        assert result.exit_code == 0
+        assert started == [None, "dynamic"]
+        first.send_signal.assert_called_once()
+        release.assert_called_once_with(f"http://localhost:{mock_config.port}", [512])
+        from aim_runtime.harness.server_control import RESTART_READY_TIMEOUT_SECONDS
+
+        assert wait.call_args.args[2] == RESTART_READY_TIMEOUT_SECONDS
+        assert wait.call_args.args[3] is second
+        second.send_signal.assert_called_once()
+
     def test_validate_stops_server_when_checks_raise(self, mock_config, runner):
         """A crash mid-validation still tears the server down."""
         mock_process = Mock()
@@ -528,6 +589,36 @@ class TestServerReadiness:
         assert "exited with code 2" in caplog.text
         process.send_signal.assert_not_called()
 
+    def test_dynamic_start_runs_the_adapter_watcher_until_stop(self, mocker):
+        process = Mock()
+        process.pid = 42
+        process.poll.return_value = None
+        runtime = Mock()
+        runtime.engine.needs_adapter_watcher.return_value = True
+        runtime.profile_selector.find_profile.return_value = Mock()
+        runtime.command_generator.generate_execution_params.return_value = (["engine"], {})
+        mocker.patch("entrypoint.AIMRuntime", return_value=runtime)
+        mocker.patch("entrypoint.subprocess.Popen", return_value=process)
+        started = threading.Event()
+        holder = {}
+
+        def run_forever(self, stop):
+            holder["stop"] = stop
+            started.set()
+
+        mocker.patch("aim_runtime.engines.adapter_watcher.AdapterWatcher.run_forever", run_forever)
+        mocker.patch("aim_runtime.engines.adapter_watcher.wait_for_engine_ready")
+        config = Mock(adapter_source="/adapters", adapter_max_rank=16, port=8000, adapter_refresh_interval=5)
+
+        assert entrypoint._start_server_in_background(config) is process
+        assert started.wait(1)
+        assert holder["stop"]() is False
+
+        entrypoint._stop_server(process)
+
+        assert holder["stop"]() is True
+        assert process.pid not in entrypoint._ADAPTER_WATCHERS
+
 
 class TestResolveProfileDict:
     """Test suite for profile resolution shared by every harness command."""
@@ -641,6 +732,7 @@ class TestBenchmarkCommand:
                 timeout_seconds=30,
                 config_file=None,
                 engine_args={},
+                modality=Modality.GENERATE,
             )
             mock_runner.run_benchmark_suite.assert_called_once()
             # The harness envelope gets its own name; benchmark_results.json
@@ -735,6 +827,7 @@ class TestBenchmarkCommand:
                 timeout_seconds=30,
                 config_file=None,
                 engine_args={},
+                modality=Modality.GENERATE,
             )
             mock_process.send_signal.assert_called_once()
             mock_process.wait.assert_called_once()
@@ -817,6 +910,7 @@ class TestBenchmarkCommand:
                 timeout_seconds=60,
                 config_file=config_path,
                 engine_args={},
+                modality=Modality.GENERATE,
             )
 
 
@@ -1232,3 +1326,16 @@ class TestDetectHardwareCommand:
             assert result.exit_code == 0
             parsed = json.loads(result.output)
             assert parsed == []
+
+
+class TestListChecksCommand:
+    def test_json_names_the_modalities_each_check_applies_to(self, runner):
+        from aim_runtime.harness.vllm_harness import VLLMHarness
+
+        with patch.object(entrypoint, "_harness_session", return_value=(VLLMHarness(), None)):
+            result = runner.invoke(cli, ["list-checks", "--output-format", "json"])
+
+        checks = {check["name"]: check for check in json.loads(result.output)}
+        assert checks["api_health"]["applies_to"] is None
+        assert checks["completions_endpoint"]["applies_to"] == ["generate"]
+        assert checks["token_classify_endpoint"]["applies_to"] == ["token-classify"]

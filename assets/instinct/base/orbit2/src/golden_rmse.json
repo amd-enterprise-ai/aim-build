@@ -1,0 +1,10 @@
+{
+  "init_time": "2020-07-01T00:00:00",
+  "reference": "orbit2_reference.json",
+  "metrics": {
+    "tp24_rmse": 0.0
+  },
+  "abs_tolerance": {
+    "tp24_rmse": 0.05
+  }
+}

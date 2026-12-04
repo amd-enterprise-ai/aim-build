@@ -1,0 +1,26 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Engine image for StormCast: earth2studio, BentoML and the StormCast serving
+# code, plus the NOAA HRRR and GFS fixtures that benchmark and evaluate read, on
+# top of the public ROCm PyTorch image. The base at assets/instinct/base/stormcast/
+# builds FROM it.
+#
+# base_image is what this builds FROM, and mirrors the BASE_IMAGE default in the
+# Dockerfile.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: rocm
+  base_repository: pytorch
+  base_tag: rocm7.0.2_ubuntu24.04_py3.12_pytorch_release_2.8.0
+specialized: true
+
+dockerfile: assets/instinct/engine/stormcast/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  deployment: docs/templates/DEPLOYMENT.bentoml.md
+# The engine is not an AIM; only the model image built on it is documented.
+docs:
+  standalone: false

@@ -1,0 +1,22 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# The vllm[audio] extra, installed on top of the vendor vLLM image by the Dockerfile
+# beside this file. The packages are
+# listed directly rather than as `vllm[audio]`, which would make pip resolve vllm from
+# PyPI and replace the image's ROCm build. mistral_common[audio] resolves to soundfile
+# + soxr, so it is covered by those two pins. Keep this list in sync with the "audio"
+# extras_require of the vLLM release in config.yaml (setup.py).
+#
+# The av wheels on PyPI bundle GPL code, so build-media.sh builds av from source against
+# an LGPL-only FFmpeg before this file is installed; keep its AV_VERSION equal to the pin
+# here. --no-binary keeps pip from ever replacing that build with a wheel.
+#
+# scipy is left unpinned so pip keeps the image's copy when one is present.
+--no-binary av
+av==18.1.0
+scipy
+soundfile==0.14.0
+soxr==1.1.0
+mistral_common[audio]==1.13.0

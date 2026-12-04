@@ -20,8 +20,6 @@ from typing import Optional
 
 from aim_common import DownloadFilter
 
-from .model_cache_resolver import write_download_completion_marker
-
 logger = logging.getLogger(__name__)
 
 HF_HUB_MODULE = "huggingface_hub"
@@ -267,7 +265,6 @@ class HuggingFaceStorageBackend(ModelStorageBackend):
             if cache_dir:
                 logger.info(f"Local directory: {cache_dir}")
 
-        local_dir_path = None
         try:
             # Use snapshot_download to download the entire model repository
             # This function handles retries, partial downloads, and caching automatically
@@ -297,8 +294,6 @@ class HuggingFaceStorageBackend(ModelStorageBackend):
                     allow_patterns=allow_patterns,
                     ignore_patterns=ignore_patterns,
                 )
-                if local_dir_path is not None and download_filter is not None:
-                    write_download_completion_marker(local_dir_path, download_filter)
 
             logger.info(f"Successfully downloaded model to: {downloaded_path}")
             return downloaded_path

@@ -18,14 +18,17 @@ import pytest  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from aim_common.object_model import (  # noqa: E402
+    POOLING_FEATURE_TOKENS,
     AcceleratorModel,
     AcceleratorType,
     Engine,
     Metric,
+    Modality,
     Precision,
-    ProfileCapabilities,
+    ProfileData,
     ProfileMetadata,
     ProfileType,
+    modality_errors,
 )
 
 
@@ -141,8 +144,8 @@ class TestProfileMetadata:
         assert profile.metric == Metric.LATENCY
         assert profile.type == ProfileType.GENERAL
 
-    def test_profile_to_dict_includes_capabilities_when_any_enabled(self):
-        """Test that capabilities is serialized only when at least one flag is enabled."""
+    def test_profile_to_dict_includes_features_when_declared(self):
+        """features is serialized when non-empty and omitted otherwise."""
         profile = ProfileMetadata(
             accelerator_type=AcceleratorType.GPU,
             engine=Engine.VLLM,
@@ -151,15 +154,12 @@ class TestProfileMetadata:
             accelerator_count=1,
             metric=Metric.THROUGHPUT,
             type=ProfileType.GENERAL,
-            capabilities=ProfileCapabilities(reasoning=True),
+            features=["reasoning"],
         )
 
         dumped = profile.to_dict()
-        assert dumped["capabilities"] == {
-            "tool_calling": False,
-            "structured_outputs": False,
-            "reasoning": True,
-        }
+        assert dumped["features"] == ["reasoning"]
+        assert "capabilities" not in dumped
 
     def test_profile_from_dict_accepts_old_field_names_with_warning(self, caplog):
         """Deprecated accelerator fields remain compatible during the warning period."""
@@ -404,7 +404,88 @@ class TestProfileMetadataVariant:
         profile = self._base_profile(variant="inductor-diff")
         assert profile.variant == "inductor-diff"
 
+    def test_min_host_memory_gi_round_trips_and_is_omitted_when_unset(self):
+        assert "min_host_memory_gi" not in self._base_profile().to_dict()
+        profile = ProfileMetadata.from_dict(self._base_profile(min_host_memory_gi=256).to_dict())
+        assert profile.min_host_memory_gi == 256
+
+    @pytest.mark.parametrize("bad_value", [0, -1, "lots"])
+    def test_invalid_min_host_memory_gi_raises_validation_error(self, bad_value):
+        with pytest.raises(ValidationError):
+            self._base_profile(min_host_memory_gi=bad_value)
+
+    def test_min_host_memory_gi_does_not_change_the_profile_hash(self):
+        assert hash(self._base_profile(min_host_memory_gi=256)) == hash(self._base_profile())
+
     def test_none_variant_accepted(self):
         """variant=None should always pass validation (pattern not applied to None)."""
         profile = self._base_profile(variant=None)
         assert profile.variant is None
+
+
+class TestModality:
+    """The pooling-task feature tokens and the rule that ties them to ``runner: pooling``."""
+
+    METADATA = {
+        "engine": "vllm",
+        "accelerator_type": "gpu",
+        "accelerator_model": "MI300X",
+        "precision": "fp16",
+        "accelerator_count": 1,
+        "metric": "throughput",
+        "type": "optimized",
+    }
+
+    @classmethod
+    def _metadata(cls, **metadata):
+        return ProfileMetadata.from_dict({**cls.METADATA, **metadata})
+
+    def test_every_pooling_modality_is_a_pooling_feature_token(self):
+        """``Modality.from_features`` turns a pooling token into a Modality, so the two sets must match."""
+        assert {m.value for m in Modality if m.is_pooling} == {t.value for t in POOLING_FEATURE_TOKENS}
+
+    def test_no_pooling_task_means_generate(self):
+        assert self._metadata().modality is Modality.GENERATE
+        assert self._metadata(features=["reasoning"]).modality is Modality.GENERATE
+
+    def test_the_pooling_task_token_selects_the_modality(self):
+        metadata = self._metadata(features=["Token_Classify"])
+
+        assert metadata.features == ["token-classify"]
+        assert metadata.modality is Modality.TOKEN_CLASSIFY
+
+    def test_at_most_one_pooling_task(self):
+        with pytest.raises(ValidationError, match="at most one pooling task"):
+            self._metadata(features=["embed", "rerank"])
+
+    def test_a_pooling_profile_with_its_task_passes(self):
+        assert modality_errors(self._metadata(features=["embed"]), {"runner": "pooling"}) == []
+
+    def test_a_generation_profile_passes(self):
+        assert modality_errors(self._metadata(), {"max-model-len": 4096}) == []
+
+    def test_the_pooling_runner_needs_a_task(self):
+        assert modality_errors(self._metadata(), {"runner": "pooling"}) == [
+            "engine_args sets 'runner: pooling', so metadata.features must declare one of: "
+            "classify, embed, rerank, token-classify"
+        ]
+
+    def test_a_task_needs_the_pooling_runner_on_vllm(self):
+        assert modality_errors(self._metadata(features=["classify"]), {}) == [
+            "the 'classify' feature needs 'runner: pooling' in engine_args"
+        ]
+
+    def test_other_engines_declare_a_task_without_the_runner(self):
+        assert modality_errors(self._metadata(engine="bentoml", features=["embed"]), {}) == []
+
+    def test_a_pooling_profile_cannot_declare_generation_features(self):
+        metadata = self._metadata(features=["embed", "reasoning", "tool-calling"])
+
+        assert modality_errors(metadata, {"runner": "pooling"}) == [
+            "the reasoning, tool-calling feature tokens apply to generation only; "
+            "this 'embed' profile cannot declare them"
+        ]
+
+    def test_loading_does_not_enforce_the_runner_rule(self):
+        """A profile rendered elsewhere must still load; the hook and profile_schema enforce the rule."""
+        ProfileData.model_validate({"metadata": self.METADATA, "env_vars": {}, "engine_args": {"runner": "pooling"}})

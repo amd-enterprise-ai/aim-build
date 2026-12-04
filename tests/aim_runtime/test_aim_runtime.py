@@ -18,7 +18,6 @@ import pytest
 from aim_common import DownloadFilter, Engine, Precision, ProfileMetadata
 from aim_runtime.aim_runtime import AIMRuntime
 from aim_runtime.config import AIMConfig
-from aim_runtime.model_cache_resolver import write_download_completion_marker
 from aim_runtime.object_model import Profile, ProfileHandling
 from aim_runtime.profile_registry import ProfileRegistry
 from aim_utils.yaml_utils import dump_yaml
@@ -271,23 +270,19 @@ class TestAIMRuntimeServe:
                                 ["python", "-m", "vllm.entrypoints.openai.api_server"], watcher=None
                             )
 
-    @pytest.mark.parametrize("cache_state", ["missing", "unmarked", "complete"])
-    def test_serve_downloads_filtered_model_only_when_not_cached(
+    def test_serve_reconciles_filtered_model_download(
         self,
         mock_config,
         mock_profile,
         tmp_path,
-        cache_state,
     ):
         mock_config.cache_path = str(tmp_path)
         mock_profile.model_id = "org/model"
         mock_profile.download_filter = DownloadFilter()
         command_list = ["python", "-m", "vllm.entrypoints.openai.api_server"]
-        if cache_state != "missing":
-            local_path = tmp_path / "org" / "model"
-            local_path.mkdir(parents=True)
-            if cache_state == "complete":
-                write_download_completion_marker(str(local_path), mock_profile.download_filter)
+        local_path = tmp_path / "org" / "model"
+        local_path.mkdir(parents=True)
+        (local_path / "config.json").write_text("{}")
 
         with patch("aim_runtime.aim_runtime.load_engine_config") as mock_lec:
             mock_lec.return_value.engine = None
@@ -305,14 +300,11 @@ class TestAIMRuntimeServe:
 
                             runtime.serve()
 
-        if cache_state == "complete":
-            runtime.storage_registry.download.assert_not_called()
-        else:
-            runtime.storage_registry.download.assert_called_once_with(
-                "hf://org/model",
-                mock_config.cache_path,
-                download_filter=mock_profile.download_filter,
-            )
+        runtime.storage_registry.download.assert_called_once_with(
+            "hf://org/model",
+            mock_config.cache_path,
+            download_filter=mock_profile.download_filter,
+        )
 
     def test_serve_uses_execv_when_supervisor_is_disabled(self, mock_config, mock_profile):
         mock_config.serve_supervisor = False

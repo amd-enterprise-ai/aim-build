@@ -19,7 +19,7 @@ image (``aim-instinct-vllm-omni-base``) is built from the shared
 via build args (see ``.github/actions/build-image``).
 
 Discovery: ``docker/Dockerfile.aim`` copies the contents of this directory
-into ``/workspace/model/src/`` at build time, and the PR-959 entrypoint's
+into ``/workspace/model/src/`` at build time, and the entrypoint's
 ``aim_runtime.harness.discovery.discover_harness()`` picks it up at runtime.
 
 The benchmark itself is delegated to the upstream

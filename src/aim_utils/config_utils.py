@@ -5,6 +5,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, ClassVar, FrozenSet, Mapping, Optional
 
@@ -402,13 +403,33 @@ def shared_base_dockerfile(accelerator_family: str) -> str:
     return f"docker/Dockerfile.aim-{accelerator_family.lower()}-base"
 
 
+AITER_KERNELS_COPY_RE = re.compile(r"^\s*COPY\s+(?:--\S+\s+)*docker/aiter-jit-prebuilt/kernels/?\s", re.MULTILINE)
+
+
+def dockerfile_installs_aiter_kernels(dockerfile: str, accelerator_family: str) -> bool:
+    """Return True when a base Dockerfile copies the CI-built AITER kernels into the image.
+
+    The shared base Dockerfile does. A base leaf's own Dockerfile does when it copies
+    ``docker/aiter-jit-prebuilt/kernels/``, which CI fills before the build, so CI
+    builds the kernels exactly for the images that ship them.
+    """
+    if dockerfile == shared_base_dockerfile(accelerator_family):
+        return True
+    path = Path(dockerfile)
+    return path.is_file() and AITER_KERNELS_COPY_RE.search(path.read_text(encoding="utf-8")) is not None
+
+
 def resolve_ci_base_image_targets(accelerator_family: str) -> list[CiBaseImageTarget]:
     """Resolve CI build target metadata for all discovered base targets."""
     acc_lower = accelerator_family.lower()
     dockerfile = shared_base_dockerfile(acc_lower)
-    # Generic CPU has no runner fleet/accelerator model to validate against, so hardware
-    # integration validation is intentionally deferred for it.
-    integration_validation_supported = acc_lower != "cpu"
+    # EPYC loses model-service and integration validation here; generic CPU remains
+    # unsupported. Async Workloads need workers advertising the exact accelerator model.
+    # Generic CPU has no runner fleet, and every EPYC profile collapses to one 'epyc'
+    # capability slug that cannot distinguish a 9965 from a Zen4 part — see
+    # capability_label_matches_slug. CPU validation remains disabled until worker
+    # labels can distinguish their exact CPU models.
+    integration_validation_supported = acc_lower not in {"cpu", "epyc"}
 
     ci_targets: list[CiBaseImageTarget] = []
     seen_target_ids: set[str] = set()

@@ -1,0 +1,39 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# torch, torchvision and torchaudio come from the rocm/pytorch base image and
+# must not be listed; the Dockerfile checks that their +rocm builds survived the
+# install. MatterGen itself is installed by the Dockerfile from a pinned commit,
+# patched, with --no-deps, so only the packages its sampling path imports are
+# listed here. Its torch_scatter and torch_sparse dependencies are replaced by
+# pure-PyTorch code (patches/pure-torch-scatter.patch); its training, notebook,
+# evaluation and plotting dependencies are left out.
+# Versions match `pip freeze` of the engine image built from this file.
+
+# Serving engine. Must stay >= 1.4.8, where bentoml.use_arguments() was added.
+bentoml==1.4.39
+# anyio, pydantic and huggingface-hub must match the AIM runtime's pins, which
+# the base installs last.
+anyio==4.16.0
+pydantic==2.14.2
+huggingface-hub==1.31.0
+
+# MatterGen's sampling path.
+ase==3.29.0
+emmet-core==0.88.3
+hydra-core==1.3.1
+monty==2026.10.21
+numpy==2.4.1
+omegaconf==2.3.0
+pandas==3.1.1
+pymatgen==2026.10.24
+pytorch-lightning==2.0.6
+pyyaml==6.0.3
+scipy==1.18.1
+sympy==1.14.0
+torch-geometric==2.8.1
+tqdm==4.70.1
+# lightning_fabric (pytorch-lightning 2.0.6) imports pkg_resources, which
+# setuptools 81 removed.
+setuptools==80.9.0

@@ -44,11 +44,13 @@ import yaml
 
 from aim_common.object_model import AcceleratorFamily, Engine, JobType
 from aim_utils.asset_utils import ENGINE_LEAF_DIRNAME, MODEL_LEAF_DIRNAME, PROFILES_DIRNAME
+from aim_utils.dict_utils import get_value
 from aim_utils.image_naming import (
     LEGACY_VLLM_BASE_TARGET_ID,
     ImageName,
     get_base_image_name,
     get_model_image_name,
+    parse_image_name,
 )
 from aim_utils.yaml_utils import read_yaml
 
@@ -130,6 +132,39 @@ def is_job_aim(model_asset_dir: str | Path) -> bool:
         if engine != Engine.JOB.value and metadata.get("job_type") != JobType.LONG_RUNNING.value:
             return False
     return True
+
+
+def base_target_id_for_model(model_dir: str | Path) -> str:
+    """Read the base target ID from the model config.
+
+    Default to the legacy vLLM target for unreadable configs, missing base
+    repositories, or upstream images without an AIM target ID.
+
+    A job AIM is the exception: its ``config.yaml`` names a vendor image as
+    the base, but CI builds ``image/`` as the model image and names it after the model
+    itself (``ci/resolve_model_build.py``). Use the same target id here so the repository
+    that the docs look up is the one that CI publishes.
+    """
+    model_dir = Path(model_dir)
+    if is_job_aim(model_dir):
+        return model_target_id(model_dir.parent.name, model_dir.name)
+
+    config_path = model_dir / "config.yaml"
+    try:
+        config = read_yaml(config_path)
+    except _YAML_READ_ERRORS as exc:
+        logger.warning(f"Could not read {config_path}, assuming the legacy vLLM base: {exc}")
+        return LEGACY_VLLM_BASE_TARGET_ID
+
+    base_repository = get_value(config, "base_image.base_repository")
+    if not base_repository:
+        return LEGACY_VLLM_BASE_TARGET_ID
+
+    try:
+        return parse_image_name(base_repository).base_target_id
+    except ValueError:
+        logger.debug(f"{config_path}: '{base_repository}' is not an AIM base, assuming the legacy vLLM base")
+        return LEGACY_VLLM_BASE_TARGET_ID
 
 
 def base_leaf_declares_dockerfile(base_leaf_dir: str | Path) -> bool:
@@ -364,9 +399,15 @@ def _base_dir_for_engine(base_root: Path, engine: str) -> Path | None:
     Matching on the engine key (rather than the directory name) is robust to the
     dir-vs-engine-id spelling differences — e.g. the ``vllm-omni`` base dir declares
     the ``vllm_omni`` engine.
+
+    More than one base dir can legitimately declare the same engine - e.g. a
+    model-specific base and the generic one can both serve via BentoML. Among
+    candidates, prefer the one whose directory name matches the engine key;
+    only fall back to the first in sorted order when no name match exists.
     """
     if not base_root.is_dir():
         return None
+    candidates = []
     for child in sorted(base_root.iterdir()):
         engines_file = child / CONFIG_SUBDIR / ENGINES_FILENAME
         if not engines_file.is_file():
@@ -376,8 +417,11 @@ def _base_dir_for_engine(base_root: Path, engine: str) -> Path | None:
         except Exception:
             continue
         if engine in declared:
-            return child
-    return None
+            candidates.append(child)
+    for candidate in candidates:
+        if candidate.name.replace("-", "_") == engine:
+            return candidate
+    return candidates[0] if candidates else None
 
 
 def resolve_base_assets_dir(

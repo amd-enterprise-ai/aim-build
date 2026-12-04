@@ -24,7 +24,7 @@ This guide assumes EPYC_9965 accelerator on the target system.
 docker run \
   -e AIM_MODEL_ID=<ANY_SUPPORTED_MODEL> \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-base:0.13
+  amdenterpriseai/aim-epyc-base:2026.7.0
 ```
 
 Where <ANY_SUPPORTED_MODEL> is the model ID of any supported model (e.g., `meta-llama/Llama-3.1-8B-Instruct`)
@@ -41,7 +41,7 @@ docker run \
   -e AIM_PORT=8080 \
   -e AIM_MODEL_ID=<ANY_SUPPORTED_MODEL> \
   -p 8080:8080 \
-  amdenterpriseai/aim-epyc-base:0.13
+  amdenterpriseai/aim-epyc-base:2026.7.0
 ```
 
 ## 2. Model caching for production
@@ -58,7 +58,7 @@ mkdir -p /path/to/model-cache
 docker run --rm \
   -e AIM_MODEL_ID=<ANY_SUPPORTED_MODEL> \
   -v /path/to/model-cache:/workspace/model-cache \
-  amdenterpriseai/aim-epyc-base:0.13 \
+  amdenterpriseai/aim-epyc-base:2026.7.0 \
   download-to-cache --model-id <ANY_SUPPORTED_MODEL>
 ```
 
@@ -69,7 +69,7 @@ docker run \
   -e AIM_MODEL_ID=<ANY_SUPPORTED_MODEL> \
   -v /path/to/model-cache:/workspace/model-cache \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-base:0.13
+  amdenterpriseai/aim-epyc-base:2026.7.0
 ```
 
 ## 3. Kubernetes deployment
@@ -109,7 +109,7 @@ spec:
     spec:
       containers:
         - name: minimal-aim-deployment
-          image: amdenterpriseai/aim-epyc-base:0.13
+          image: amdenterpriseai/aim-epyc-base:2026.7.0
           imagePullPolicy: Always
           env:
             - name: AIM_PRECISION
@@ -273,7 +273,7 @@ docker run \
   -v $(pwd)/custom-profiles:/workspace/aim-runtime/profiles/custom/general \
   -e AIM_METRIC=throughput \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-base:0.13
+  amdenterpriseai/aim-epyc-base:2026.7.0
 ```
 
 ### 5.2 Using profiles excluded from automatic selection
@@ -285,7 +285,7 @@ desired profile identifier. Profile identifier is the filename of the profile wi
 docker run \
   -e AIM_PROFILE_ID=vllm-epyc_9965-bf16-tp1-latency \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-base:0.13
+  amdenterpriseai/aim-epyc-base:2026.7.0
 ```
 
 ## 6. Monitoring and troubleshooting
@@ -296,7 +296,7 @@ A general help command is available as follows:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-epyc-base:0.13 \
+  amdenterpriseai/aim-epyc-base:2026.7.0 \
   --help
 ```
 
@@ -304,7 +304,7 @@ A help command for specific subcommands is also available:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-epyc-base:0.13 \
+  amdenterpriseai/aim-epyc-base:2026.7.0 \
   <subcommand> --help
 ```
 
@@ -315,7 +315,7 @@ docker run \
   -e AIM_LOG_LEVEL=DEBUG \
   -e AIM_MODEL_ID=<ANY_SUPPORTED_MODEL> \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-base:0.13
+  amdenterpriseai/aim-epyc-base:2026.7.0
 ```
 
 ### 6.3 Checking profile selection results
@@ -328,7 +328,7 @@ docker run \
   -e AIM_PRECISION=bf16 \
   -e AIM_ACCELERATOR_MODEL=EPYC_9965 \
   -e AIM_MODEL_ID=<ANY_SUPPORTED_MODEL> \
-  amdenterpriseai/aim-epyc-base:0.13 \
+  amdenterpriseai/aim-epyc-base:2026.7.0 \
   dry-run
 ```
 
@@ -336,7 +336,7 @@ docker run \
 
 ```bash
 docker run \
-  amdenterpriseai/aim-epyc-base:0.13 \
+  amdenterpriseai/aim-epyc-base:2026.7.0 \
   list-profiles
 ```
 

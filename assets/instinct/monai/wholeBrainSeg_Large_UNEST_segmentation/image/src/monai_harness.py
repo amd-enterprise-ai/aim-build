@@ -58,8 +58,11 @@ logger = logging.getLogger(__name__)
 
 # BentoML 1.x exposes two health surfaces:
 #   GET  /healthz  — built-in readiness probe (200 OK, plain HTTP)
+#   GET  /health   — alias served by the service's mounted app, forwarded to
+#                    /healthz
 # All @bentoml.api-decorated routes (/v1/models, /v1/inference) are POST-only
-# — a BentoML invariant. Use /healthz for liveness/readiness polling.
+# — a BentoML invariant; GET /v1/models comes from the same mounted app.
+# Use /healthz for liveness/readiness polling.
 READYZ_PATH = "/healthz"
 INFERENCE_PATH = "/v1/inference"
 DEFAULT_TIMEOUT_S = 300

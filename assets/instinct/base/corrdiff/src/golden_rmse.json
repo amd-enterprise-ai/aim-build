@@ -1,0 +1,15 @@
+{
+  "init_time": "2026-09-22T00:00:00",
+  "truth": "gfs_analysis_regrid_output_grid",
+  "num_samples": 2,
+  "metrics": {
+    "t2m_rmse": 0.8717,
+    "u10m_rmse": 0.9697,
+    "v10m_rmse": 0.9563
+  },
+  "abs_tolerance": {
+    "t2m_rmse": 0.25,
+    "u10m_rmse": 0.30,
+    "v10m_rmse": 0.30
+  }
+}

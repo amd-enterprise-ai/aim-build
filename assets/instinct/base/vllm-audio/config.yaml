@@ -1,0 +1,28 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Base image for speech and audio-input models: the AIM runtime and the packages
+# of vLLM's `audio` extra on top of the vendor vLLM ROCm image, with its GPL media
+# stack replaced by an LGPL-only one (see build-media.sh). Model images on it add
+# only profiles.
+#
+# It was decided not to add an engine leaf: the engine is upstream vLLM with its own
+# `audio` extra, so this base builds straight from the vendor image.
+#
+# base_image is the vendor image the Dockerfile builds FROM. Keep base_tag in sync
+# with the standard base in assets/instinct/base/config.yaml.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: vllm
+  base_repository: vllm-openai-rocm
+  base_tag: v0.34.0
+specialized: true
+
+dockerfile: assets/instinct/base/vllm-audio/Dockerfile
+
+install_evaluation_deps: true
+
+templates:
+  deployment: docs/templates/DEPLOYMENT.md
+  readme: docs/templates/README.md

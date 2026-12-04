@@ -2,13 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 
+from pathlib import Path
+
 import pytest
 from click.testing import CliRunner
 
 from aim_common.object_model import AcceleratorFamily
 from aim_utils.config_utils import cli
+from aim_utils.image_naming import LEGACY_VLLM_BASE_TARGET_ID, get_model_image_name
 from aim_utils.specialized_utils import (
     base_leaf_declares_dockerfile,
+    base_target_id_for_model,
     enumerate_specialized_base_targets,
     is_job_aim,
     model_leaf_dockerfile_config,
@@ -21,6 +25,7 @@ from aim_utils.specialized_utils import (
 ACC = "cpu"
 ORG = "example"
 MODEL = "echo-model"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _write(path, content=""):
@@ -181,12 +186,13 @@ def test_enumerate_no_assets_returns_empty(assets_root):
 # --------------------------------------------------------------------------- #
 
 
-def _write_named_base(assets_root, engine_dir_name, engine_key):
+def _write_named_base(assets_root, engine_dir_name, engine_key, *, include_general_profiles=True):
     """Create a named base dir with config.yaml and config/engines.yaml."""
     base = assets_root / ACC / "base" / engine_dir_name
     _write(base / "config.yaml", "base_image: {}\n")
     _write(base / "config" / "engines.yaml", f"{engine_key}:\n  launch: run\n")
-    _write(base / "profiles" / "general" / ".gitkeep")
+    if include_general_profiles:
+        _write(base / "profiles" / "general" / ".gitkeep")
     return base
 
 
@@ -244,6 +250,35 @@ def test_resolve_model_base_falls_back_when_engine_base_missing(assets_root):
     result = resolve_base_assets_dir(ACC, "example-echo-model", assets_root=str(assets_root))
 
     assert result == (assets_root / ACC / "base").as_posix()
+
+
+def test_resolve_model_base_prefers_the_dir_named_after_the_engine(assets_root):
+    """Reproduces a real regression: a model-specific base (e.g. a weather
+    model's ``aifs`` base) can declare the same engine as the generic named
+    base (``bentoml``) simply because it also launches BentoML - whichever
+    sorts first alphabetically must not win by accident. The dedicated
+    ``bentoml`` dir must always be preferred over an unrelated one that
+    merely happens to support the same engine too."""
+    bentoml_base = _write_named_base(assets_root, "bentoml", "bentoml")
+    aifs_base = _write_named_base(assets_root, "aifs", "bentoml", include_general_profiles=False)
+    _write_model_with_profile(assets_root, "bentoml-mi300x-fp16-tp1-latency")
+
+    assert not (aifs_base / "profiles" / "general").exists()
+    result = resolve_base_assets_dir(ACC, "example-echo-model", assets_root=str(assets_root))
+
+    assert result == bentoml_base.as_posix()
+
+
+def test_resolve_model_base_falls_back_to_first_match_when_no_dir_name_matches(assets_root):
+    # Neither candidate is named after the engine key itself - no preference
+    # applies, so the first in sorted order is used, same as before this fix.
+    custom_a = _write_named_base(assets_root, "custom-a", "shared_engine")
+    _write_named_base(assets_root, "custom-b", "shared_engine")
+    _write_model_with_profile(assets_root, "shared_engine-mi300x-fp16-tp1-latency")
+
+    result = resolve_base_assets_dir(ACC, "example-echo-model", assets_root=str(assets_root))
+
+    assert result == custom_a.as_posix()
 
 
 def test_resolve_model_base_falls_back_when_profiles_disagree(assets_root):
@@ -399,3 +434,91 @@ def test_parse_specialized_target_keeps_served_model(tmp_path, monkeypatch):
 
 def test_model_target_id_sanitizes():
     assert model_target_id("Cytokine_King", "FreeBindCraft") == "cytokine-king-freebindcraft"
+
+
+class TestBaseTargetIdForModel:
+    """The repository name of a model follows the base that its config declares."""
+
+    def _write_config(self, tmp_path, base_repository):
+        config = tmp_path / "config.yaml"
+        body = "base_image:\n  base_repository: " + base_repository + "\n" if base_repository else "base_image: {}\n"
+        config.write_text(body, encoding="utf-8")
+        return tmp_path
+
+    def test_legacy_vllm_base(self, tmp_path):
+        model_dir = self._write_config(tmp_path, "aim-base")
+
+        assert base_target_id_for_model(model_dir) == LEGACY_VLLM_BASE_TARGET_ID
+
+    def test_model_dedicated_base(self, tmp_path):
+        model_dir = self._write_config(tmp_path, "aim-instinct-openfold-openfold3-base")
+
+        assert base_target_id_for_model(model_dir) == "openfold-openfold3"
+
+    def test_named_engine_base(self, tmp_path):
+        model_dir = self._write_config(tmp_path, "aim-instinct-bentoml-base")
+
+        assert base_target_id_for_model(model_dir) == "bentoml"
+
+    def test_missing_config_falls_back_to_legacy(self, tmp_path):
+        assert base_target_id_for_model(tmp_path) == LEGACY_VLLM_BASE_TARGET_ID
+
+    def test_config_without_base_repository_falls_back_to_legacy(self, tmp_path):
+        model_dir = self._write_config(tmp_path, "")
+
+        assert base_target_id_for_model(model_dir) == LEGACY_VLLM_BASE_TARGET_ID
+
+    def test_upstream_base_repository_falls_back_to_legacy(self, tmp_path):
+        """An upstream image without a target ID uses the legacy vLLM target."""
+        model_dir = self._write_config(tmp_path, "python")
+
+        assert base_target_id_for_model(model_dir) == LEGACY_VLLM_BASE_TARGET_ID
+
+    def _write_asset(self, tmp_path, base_repository, engine):
+        model_dir = tmp_path / "acme" / "widget"
+        (model_dir / "profiles").mkdir(parents=True)
+        (model_dir / "config.yaml").write_text(
+            "base_image:\n  base_repository: " + base_repository + "\n", encoding="utf-8"
+        )
+        (model_dir / "profiles" / "p.yaml").write_text("metadata:\n  engine: " + engine + "\n", encoding="utf-8")
+        return model_dir
+
+    def test_job_aim_with_a_vendor_base_is_its_own_target(self, tmp_path):
+        """A job AIM names its image after the model, whatever vendor image it builds from."""
+        model_dir = self._write_asset(tmp_path, "dev-ubuntu-22.04", "job")
+
+        assert base_target_id_for_model(model_dir) == "acme-widget"
+
+    def test_non_job_asset_with_a_vendor_base_keeps_the_legacy_target(self, tmp_path):
+        model_dir = self._write_asset(tmp_path, "dev-ubuntu-22.04", "vllm")
+
+        assert base_target_id_for_model(model_dir) == LEGACY_VLLM_BASE_TARGET_ID
+
+    def test_service_aim_with_a_model_base_is_unchanged_by_the_job_rule(self, tmp_path):
+        model_dir = self._write_asset(tmp_path, "aim-instinct-acme-widget-base", "bentoml")
+
+        assert base_target_id_for_model(model_dir) == "acme-widget"
+
+    @pytest.mark.parametrize("org,model", [("cytokineking", "freebindcraft"), ("gromacs", "gromacs")])
+    def test_shipped_job_aims_resolve_the_published_repository(self, org, model):
+        """The docs look up the repository that CI publishes for a job AIM."""
+        model_dir = REPO_ROOT / "assets" / "instinct" / org / model
+
+        name = get_model_image_name("instinct", f"{org}-{model}", base_target_id_for_model(model_dir))
+
+        assert name.public == f"aim-instinct-model-{org}-{model}"
+        assert name.canonical == f"aim-instinct-model-{org}-{model}"
+
+    def test_shipped_aims_resolve_their_own_repository(self):
+        """A specialized AIM and a vLLM AIM get different repository names."""
+        instinct = REPO_ROOT / "assets" / "instinct"
+
+        openfold3 = get_model_image_name(
+            "instinct", "openfold-openfold3", base_target_id_for_model(instinct / "openfold" / "openfold3")
+        )
+        gemma = get_model_image_name(
+            "instinct", "google-gemma-3-1b-it", base_target_id_for_model(instinct / "google" / "gemma-3-1b-it")
+        )
+
+        assert openfold3.public == "aim-instinct-model-openfold-openfold3"
+        assert gemma.public == "aim-google-gemma-3-1b-it"

@@ -256,6 +256,24 @@ def _wait_for(path: Path, timeout: float = 20.0) -> None:
         time.sleep(0.1)
 
 
+def _wait_for_log_line(log: Path, text: str, proc: subprocess.Popen, timeout: float = 20.0) -> str:
+    """Poll the log until it contains ``text`` while the run is still in progress.
+
+    The entrypoint relays the child's output into the log from a separate process, so a line the child printed may
+    reach the log a moment after the child's ready file appears. A line that only shows up once the run has ended is
+    not streamed, so the poll fails as soon as the run exits.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        content = log.read_text() if log.exists() else ""
+        # The run must still be going after the read: a line seen once the run has exited was not streamed live.
+        assert proc.poll() is None, f"the run ended before {text!r} was seen in the log"
+        if text in content:
+            return content
+        assert time.monotonic() < deadline, f"{text!r} did not reach {log} within {timeout} s"
+        time.sleep(0.1)
+
+
 def test_sigterm_exits_143_forwards_to_the_group_and_leaves_usable_output(home: Path, dirs, tmp_path: Path) -> None:
     proc = _spawn(home, dirs, tmp_path)
     try:
@@ -278,14 +296,61 @@ def test_log_is_streamed_while_the_run_is_in_progress(home: Path, dirs, tmp_path
     proc = _spawn(home, dirs, tmp_path)
     try:
         _wait_for(tmp_path / "ready")  # the fake is now sleeping for minutes
-        log = (dirs[1] / "bindcraft.log").read_text()
-        assert "Starting trajectory took" in log, "output must reach the log before the run ends"
+        # The relay copies the pipe into the log from another process, so poll for the line instead of reading once.
+        _wait_for_log_line(dirs[1] / "bindcraft.log", "Starting trajectory took", proc)
         assert _summary(dirs[1])["status"] == "running" and _summary(dirs[1])["finished"] is False
     finally:
         proc.send_signal(signal.SIGTERM)
         proc.wait(timeout=30)
     streamed = proc.stdout.read().decode() if proc.stdout else ""
     assert "Starting trajectory took" in streamed, "and to stdout"
+
+
+def test_wait_for_log_line_returns_once_the_line_arrives_while_the_run_is_going(tmp_path: Path) -> None:
+    log = tmp_path / "bindcraft.log"
+    log.write_text("first line\n")
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        writer = subprocess.Popen(
+            [sys.executable, "-c", f"import time; time.sleep(0.5); open({str(log)!r}, 'a').write('second line\\n')"]
+        )
+        assert "second line" in _wait_for_log_line(log, "second line", proc, timeout=10.0)
+        writer.wait(timeout=10)
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_wait_for_log_line_fails_when_the_run_ended_before_the_line_arrived(tmp_path: Path) -> None:
+    """A line that is only relayed after the run has ended is not streamed live, so the poll must fail."""
+    log = tmp_path / "bindcraft.log"
+    log.write_text("first line\n")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait(timeout=10)
+    with pytest.raises(AssertionError, match="the run ended"):
+        _wait_for_log_line(log, "second line", proc, timeout=10.0)
+
+
+def test_wait_for_log_line_fails_when_the_line_is_only_there_after_the_run_exited(tmp_path: Path) -> None:
+    """A matching line written after the process exited was not streamed live, so the poll must still fail."""
+    log = tmp_path / "bindcraft.log"
+    log.write_text("first line\n")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait(timeout=10)
+    log.write_text("first line\nsecond line\n")
+    with pytest.raises(AssertionError, match="the run ended"):
+        _wait_for_log_line(log, "second line", proc, timeout=10.0)
+
+
+def test_wait_for_log_line_fails_at_the_deadline(tmp_path: Path) -> None:
+    log = tmp_path / "bindcraft.log"
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with pytest.raises(AssertionError, match="did not reach"):
+            _wait_for_log_line(log, "never", proc, timeout=0.5)
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
 
 
 def test_sigint_exits_130(home: Path, dirs, tmp_path: Path) -> None:

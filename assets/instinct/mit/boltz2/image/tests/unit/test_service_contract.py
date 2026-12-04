@@ -1083,6 +1083,7 @@ def test_start_up_stops_when_downloads_are_off_and_the_cache_is_empty(tmp_path, 
 
 def test_start_up_goes_on_when_the_weights_are_staged_or_downloads_are_on(tmp_path, monkeypatch):
     monkeypatch.setattr(service_mod, "assets_present", lambda cache, *args: True)
+    monkeypatch.setattr(service_mod, "verify_staged_assets", lambda cache, mode: None)
     service_mod.require_staged_assets(
         service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="false", AIM_CACHE_PATH=str(tmp_path))
     )
@@ -1090,6 +1091,64 @@ def test_start_up_goes_on_when_the_weights_are_staged_or_downloads_are_on(tmp_pa
     service_mod.require_staged_assets(
         service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="true", AIM_CACHE_PATH=str(tmp_path))
     )
+
+
+def test_start_up_stops_when_a_staged_checkpoint_fails_its_hash_and_downloads_are_off(tmp_path, monkeypatch):
+    (tmp_path / "mols").mkdir()
+    (tmp_path / "boltz2_conf.ckpt").write_bytes(b"tampered")
+    config = service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="false", AIM_CACHE_PATH=str(tmp_path))
+    with pytest.raises(RuntimeError, match="boltz2_conf.ckpt does not match its pinned sha256"):
+        service_mod.require_staged_assets(config)
+
+
+def test_start_up_leaves_a_bad_staged_checkpoint_to_the_download_when_downloads_are_on(tmp_path, monkeypatch):
+    (tmp_path / "mols").mkdir()
+    (tmp_path / "boltz2_conf.ckpt").write_bytes(b"tampered")
+    service_mod.require_staged_assets(
+        service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="true", AIM_CACHE_PATH=str(tmp_path))
+    )
+
+
+def test_the_import_downloads_the_weights_when_downloads_are_on(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(service_mod, "ensure_boltz2_assets", lambda cache, mode: calls.append((cache, mode)))
+    on = service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="true", AIM_CACHE_PATH=str(tmp_path))
+    service_mod.fetch_missing_assets(on)
+    assert calls == [(on.cache, on.mode)]
+    off = service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="false", AIM_CACHE_PATH=str(tmp_path))
+    service_mod.fetch_missing_assets(off)
+    assert len(calls) == 1
+
+
+def test_a_failed_download_stops_the_import_with_the_error_of_the_download(tmp_path, monkeypatch):
+    from boltz2_assets import AssetHashMismatch
+
+    def failing(cache, mode):
+        raise AssetHashMismatch("boltz2_conf.ckpt does not match its pinned sha256")
+
+    monkeypatch.setattr(service_mod, "ensure_boltz2_assets", failing)
+    config = service_mod.ServiceConfig(BOLTZ2_DOWNLOAD_ASSETS="true", AIM_CACHE_PATH=str(tmp_path))
+    with pytest.raises(AssetHashMismatch, match="boltz2_conf.ckpt"):
+        service_mod.fetch_missing_assets(config)
+
+
+def test_the_import_checks_the_accelerator_before_it_downloads():
+    import ast
+    import inspect
+
+    calls = [
+        node.value.func.id
+        for node in ast.parse(inspect.getsource(service_mod)).body
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+    ]
+    assert calls.index("require_accelerator") < calls.index("fetch_missing_assets")
+
+
+def test_a_worker_does_not_download(tmp_path, monkeypatch):
+    service, _ = _install_fake_model(monkeypatch, tmp_path)
+    monkeypatch.setattr(service.CONFIG, "download_assets", True)
+    monkeypatch.setattr(service, "ensure_boltz2_assets", lambda *a, **k: pytest.fail("a worker downloaded"))
+    service.Boltz2Prediction.inner()
 
 
 def test_start_up_stops_when_the_cache_is_not_writable_and_the_weights_are_missing(tmp_path, monkeypatch):
@@ -1111,7 +1170,7 @@ def test_an_unwritable_cache_is_fine_when_the_weights_are_staged(tmp_path, monke
 
 
 def test_cache_is_writable_tells_a_writable_directory_from_a_blocked_one(tmp_path):
-    from runner import cache_is_writable
+    from boltz2_assets import cache_is_writable
 
     assert cache_is_writable(tmp_path / "new" / "cache")
     blocker = tmp_path / "file"
@@ -1347,7 +1406,7 @@ _NO_CONFIDENCE_OR_PEAK = {
 }
 
 
-@pytest.mark.parametrize("state", ["pending", "disabled", "done", "failed"])
+@pytest.mark.parametrize("state", ["pending", "disabled", "done"])
 @pytest.mark.parametrize(
     ("result", "seed", "mode", "affinity_compile"),
     [
@@ -1422,6 +1481,19 @@ def test_the_503_answer_is_the_error_object(tmp_path, monkeypatch):
     answer = service.Boltz2Prediction.inner()._unavailable(ctx, "The MSA server did not answer in time. Retry later.")
     assert answer == {"error": "The MSA server did not answer in time. Retry later."}
     assert ctx.response.status_code == 503
+
+
+def test_inference_answers_503_with_the_error_object_after_a_failed_warm_up(tmp_path, monkeypatch):
+    service, _ = _install_fake_model(monkeypatch, tmp_path)
+    monkeypatch.setattr(service, "run_boltz2_prediction", lambda **kwargs: pytest.fail("ran a prediction"))
+    svc = service.Boltz2Prediction.inner()
+    svc._warmup = _warmup_report("failed")  # noqa: SLF001
+    ctx = _FakeContext()
+    answer = svc.inference(_request(), ctx)
+    assert ctx.response.status_code == 503
+    assert "Retry-After" in ctx.response.headers
+    assert list(answer) == ["error"] and "warm-up failed" in answer["error"]
+    assert svc.__is_ready__() is False
 
 
 def test_the_models_answer_is_the_openai_list():

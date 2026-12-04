@@ -1,0 +1,18 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Model-dedicated specialized base (Layer 2), built in CI from
+# assets/radeon/openfold/openfold3/image/ (symlinked to the Instinct build
+# context; same Dockerfile, built and published separately per accelerator).
+# Published to docker.io/silogenai/aim-radeon-openfold-openfold3-base
+# by the base image pipeline.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: silogenai
+  base_repository: aim-radeon-openfold-openfold3-base
+  base_tag: "2026.26.0"
+specialized: true
+templates:
+  deployment: docs/templates/DEPLOYMENT.bentoml.md
+  readme: docs/templates/README.md

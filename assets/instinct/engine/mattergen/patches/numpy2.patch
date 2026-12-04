@@ -1,0 +1,48 @@
+diff --git a/mattergen/common/data/dataset.py b/mattergen/common/data/dataset.py
+index 812c4f2..958565f 100644
+--- a/mattergen/common/data/dataset.py
++++ b/mattergen/common/data/dataset.py
+@@ -367,7 +367,7 @@ def structures_to_numpy(
+         for prop, prop_val in structure.properties.items():
+             if prop in PROPERTY_SOURCE_IDS:
+                 properties[prop].append(prop_val)
+-    structure_infos["pos"] = np.row_stack(structure_infos["pos"])
++    structure_infos["pos"] = np.vstack(structure_infos["pos"])
+     structure_infos["cell"] = np.array(structure_infos["cell"])
+     structure_infos["atomic_numbers"] = np.concatenate(structure_infos["atomic_numbers"])
+     structure_infos["num_atoms"] = np.array(structure_infos["num_atoms"])
+diff --git a/mattergen/common/gemnet/layers/basis_utils.py b/mattergen/common/gemnet/layers/basis_utils.py
+index 9f06d45..3b3db66 100644
+--- a/mattergen/common/gemnet/layers/basis_utils.py
++++ b/mattergen/common/gemnet/layers/basis_utils.py
+@@ -7,6 +7,8 @@ Adapted from https://github.com/FAIR-Chem/fairchem/blob/main/src/fairchem/core/m
+ 
+ from typing import Any, List
+ 
++import math
++
+ import numpy as np
+ import sympy as sym
+ from scipy import special as sp
+@@ -106,8 +108,8 @@ def sph_harm_prefactor(l_degree: int, m_order: int) -> float:
+     return (
+         (2 * l_degree + 1)
+         / (4 * np.pi)
+-        * np.math.factorial(l_degree - abs(m_order))
+-        / np.math.factorial(l_degree + abs(m_order))
++        * math.factorial(l_degree - abs(m_order))
++        / math.factorial(l_degree + abs(m_order))
+     ) ** 0.5
+ 
+ 
+@@ -177,8 +179,8 @@ def associated_legendre_polynomials(
+                     for m_order in range(1, l_degree + 1):  # P_1(-1), P_2(-1) P_2(-2)
+                         P_l_m[l_degree][-m_order] = sym.simplify(
+                             (-1) ** m_order
+-                            * np.math.factorial(l_degree - m_order)
+-                            / np.math.factorial(l_degree + m_order)
++                            * math.factorial(l_degree - m_order)
++                            / math.factorial(l_degree + m_order)
+                             * P_l_m[l_degree][m_order]
+                         )
+ 

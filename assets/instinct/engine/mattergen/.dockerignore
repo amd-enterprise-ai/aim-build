@@ -1,0 +1,26 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# No weights in the engine image; they are downloaded at startup into the cache
+# directory from Hugging Face.
+**/*.ckpt
+**/*.pt
+**/*.pth
+**/*.bin
+**/*.safetensors
+**/*.onnx
+**/*.gguf
+**/*.h5
+**/*.pickle
+**/*.pkl
+**/*.tar
+**/*.zip
+
+# Scratch and editor files. Without this, the host's __pycache__ is copied into
+# /workspace/model/src by `COPY src/`.
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/._*
+**/.DS_Store

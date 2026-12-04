@@ -101,10 +101,22 @@ The following profiles are available for this model:
 
 |Profile| Accelerator model |Precision|Engine|Accelerator count|Metric|Type|
 |-------|-------------------|---------|------|---------|------|----|
+|bentoml-mi250x-fp16-tp1-latency|MI250X|fp16|bentoml|1|latency|unoptimized|
+|bentoml-mi250x-fp16-tp2-latency|MI250X|fp16|bentoml|2|latency|unoptimized|
+|bentoml-mi250x-fp16-tp4-latency|MI250X|fp16|bentoml|4|latency|unoptimized|
+|bentoml-mi250x-fp16-tp8-latency|MI250X|fp16|bentoml|8|latency|unoptimized|
 |bentoml-mi300x-fp16-tp1-latency|MI300X|fp16|bentoml|1|latency|optimized|
 |bentoml-mi300x-fp16-tp2-latency|MI300X|fp16|bentoml|2|latency|optimized|
 |bentoml-mi300x-fp16-tp4-latency|MI300X|fp16|bentoml|4|latency|optimized|
 |bentoml-mi300x-fp16-tp8-latency|MI300X|fp16|bentoml|8|latency|optimized|
+|bentoml-mi350p-fp16-tp1-latency|MI350P|fp16|bentoml|1|latency|unoptimized|
+|bentoml-mi350p-fp16-tp2-latency|MI350P|fp16|bentoml|2|latency|unoptimized|
+|bentoml-mi350p-fp16-tp4-latency|MI350P|fp16|bentoml|4|latency|unoptimized|
+|bentoml-mi350p-fp16-tp8-latency|MI350P|fp16|bentoml|8|latency|unoptimized|
+|bentoml-mi355x-fp16-tp1-latency|MI355X|fp16|bentoml|1|latency|unoptimized|
+|bentoml-mi355x-fp16-tp2-latency|MI355X|fp16|bentoml|2|latency|unoptimized|
+|bentoml-mi355x-fp16-tp4-latency|MI355X|fp16|bentoml|4|latency|unoptimized|
+|bentoml-mi355x-fp16-tp8-latency|MI355X|fp16|bentoml|8|latency|unoptimized|
 
 The columns should be read as follows:
 * **Profile**: Name of the deployment profile.
@@ -123,14 +135,7 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: Apache-2.0.
-
-
-
 This model does not require a Hugging Face authentication.
-
-

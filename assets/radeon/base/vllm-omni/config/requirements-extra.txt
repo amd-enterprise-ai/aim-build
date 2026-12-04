@@ -1,0 +1,11 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Optional extra deps for the vllm-omni base, installed on top of the core + family
+# requirements so omni gets the version it needs. The vllm-omni vendor image ships
+# huggingface-hub 2.4.0; the generic radeon lock (meant for legacy_vllm/bentoml, which
+# don't need omni's newer Hub) downgrades it to 1.5.0, which vllm/transformers/datasets
+# all reject (they require >=1.31.0). Pinned for reproducible base images; bump to match
+# the vendor image's huggingface-hub when it changes.
+huggingface-hub==2.4.0

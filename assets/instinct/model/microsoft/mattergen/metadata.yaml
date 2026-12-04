@@ -1,0 +1,70 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "Microsoft MatterGen — generative model for inorganic crystal structures"
+      model:
+        canonicalName: "microsoft/mattergen"
+        publisher: "Microsoft Research AI for Science"
+        source: "https://huggingface.co/microsoft/mattergen"
+        tags:
+          - "materials-science"
+          - "materials-discovery"
+          - "crystal-structure"
+          - "generative-ai"
+          - "diffusion-model"
+          - "pytorch"
+        variants:
+          - "microsoft/mattergen"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves MatterGen with all nine of its released checkpoints, chosen per
+          request, on PyTorch for ROCm, in fp32. The checkpoints (about 0.5 GB
+          each) are not in the image; each is downloaded from Hugging Face,
+          pinned by commit, into the model cache the first time a request uses
+          it. POST /v1/inference samples crystal structures, unconditionally or
+          conditioned on the properties the chosen checkpoint was fine-tuned
+          on (chemical system, space group, magnetic density, band gap, bulk
+          modulus, HHI score, energy above hull), with classifier-free
+          guidance, and returns each structure as CIF with its formula, space
+          group and structural validity. MatterGen's torch_scatter and
+          torch_sparse operations are replaced by plain PyTorch, so the image
+          has no compiled extension. aim-runtime evaluate scores structural
+          validity and formula uniqueness of unconditional samples and how
+          closely chemical-system and space-group samples follow their target.
+          The MI300X profile is of type optimized and overrides no
+          environment variable.
+      description:
+        full: >
+          MatterGen is a generative model for inorganic materials design from the
+          Materials Design Team of Microsoft Research AI for Science. It is a
+          diffusion model which jointly predicts a material's atomic fractional
+          coordinates, elements, as well as unit cell lattice vectors. Besides
+          unconditional generation of material candidates, MatterGen can also be
+          trained or fine-tuned for conditional generation based on target
+          property values, e.g., bulk modulus, chemical system, or magnetic
+          density. The released checkpoints are two unconditional base models
+          (mattergen_base, trained on Alex-MP-20, and mp_20_base, trained on
+          MP-20) and seven
+          fine-tuned ones: chemical_system, space_group, dft_mag_density,
+          dft_band_gap, ml_bulk_modulus, dft_mag_density_hhi_score and
+          chemical_system_energy_above_hull. It is not meant for unit cells of
+          more than 20 atoms, organic or non-crystalline materials, or crystals
+          with noble gases, radioactive elements or elements beyond atomic
+          number 84, which were removed from the training data. Zeni, C. et al.
+          (2025), A generative model for inorganic materials design, Nature,
+          doi:10.1038/s41586-025-08628-5.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "Microsoft MatterGen: samples inorganic crystal structures, unconditionally or with target properties, served over HTTP."
+      documentation: "https://huggingface.co/microsoft/mattergen"
+      source: "https://github.com/microsoft/mattergen"

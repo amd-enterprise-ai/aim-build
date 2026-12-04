@@ -45,9 +45,29 @@ else:
         ) from exc
     set_arguments({"port": int(os.environ.get("AIM_PORT", "3000"))}, override=False)
 
+
+def _stage_checked_cache(cache: pathlib.Path) -> None:
+    """Fill ``cache`` with placeholder weights that carry a valid hash marker, so that no import downloads."""
+    try:
+        import boltz2_assets
+    except ImportError:
+        return
+    (cache / boltz2_assets.MOLS_DIR_NAME).mkdir(exist_ok=True)
+    for name in (boltz2_assets.CHECKPOINT_NAME, boltz2_assets.AFFINITY_CHECKPOINT_NAME):
+        (cache / name).write_bytes(b"placeholder")
+        boltz2_assets._write_marker(cache / name, boltz2_assets.ASSET_SHA256[name])  # noqa: SLF001
+
+
 # service.py checks the cache when it is imported, and the default cache path does
 # not exist outside the container. A writable temporary directory keeps that check quiet.
-os.environ.setdefault("AIM_CACHE_PATH", tempfile.mkdtemp(prefix="boltz2-test-cache-"))
+# With downloads off, the import checks the staged weights, so the directory holds placeholders with a valid hash marker.
+if "AIM_CACHE_PATH" not in os.environ:
+    _test_cache = pathlib.Path(tempfile.mkdtemp(prefix="boltz2-test-cache-"))
+    os.environ["AIM_CACHE_PATH"] = str(_test_cache)
+    _stage_checked_cache(_test_cache)
+
+# The same import downloads weights unless told not to; the unit tests never download.
+os.environ.setdefault("BOLTZ2_DOWNLOAD_ASSETS", "false")
 # The same import stops when a GPU is requested and none is visible; the unit tests run on the CPU.
 os.environ.setdefault("BOLTZ2_ACCELERATOR", "auto")
 

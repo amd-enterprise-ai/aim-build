@@ -32,6 +32,13 @@ RUN echo "AIM Base Image: ${AIM_BASE_IMAGE_REF}" && echo "AIM ID: ${AIM_ID}"
 # Copy model-specific profiles
 COPY assets/${ACCELERATOR_FAMILY}/${ORG}/${MODEL}/profiles /workspace/aim-runtime/profiles/${ORG}/${MODEL}/
 
+# Copy the model's own evaluation settings, when it has them, to the path the runtime reads
+# (aim_runtime.evaluation.config.IN_IMAGE_MODEL_CONFIG_PATH). config.yaml always exists and
+# keeps the COPY valid for models without the optional evaluation-config.yaml.
+COPY assets/${ACCELERATOR_FAMILY}/${ORG}/${MODEL}/config.yaml \
+     assets/${ACCELERATOR_FAMILY}/${ORG}/${MODEL}/evaluation-config.yam[l] \
+     /workspace/aim-runtime/model/
+
 # Check if the LICENSE file is present in the workspace (if ACCELERATOR_FAMILY is epyc also check for LICENSE.EPYC_AIMS)
 # If not found, exit with error
 RUN if [ "$ACCELERATOR_FAMILY" = "epyc" ]; then \

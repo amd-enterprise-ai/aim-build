@@ -24,41 +24,43 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from aim_common.object_model import (
+        VALIDATION_FEATURE_TOKENS,
         AcceleratorFamily,
         AcceleratorModel,
         AcceleratorType,
-        AdapterToken,
         CPUModel,
         DownloadFilter,
         Engine,
         EnumerationType,
+        FeatureToken,
         GPUModel,
         Metric,
         ModelProfileData,
         Precision,
-        ProfileCapabilities,
         ProfileData,
         ProfileMetadata,
         ProfileType,
+        normalize_feature_token,
     )
 
 __all__ = [
     "AcceleratorFamily",
     "AcceleratorModel",
     "AcceleratorType",
-    "AdapterToken",
     "CPUModel",
     "DownloadFilter",
     "Engine",
     "EnumerationType",
+    "FeatureToken",
     "GPUModel",
     "Metric",
     "ModelProfileData",
     "Precision",
-    "ProfileCapabilities",
     "ProfileData",
     "ProfileMetadata",
     "ProfileType",
+    "VALIDATION_FEATURE_TOKENS",
+    "normalize_feature_token",
 ]
 
 

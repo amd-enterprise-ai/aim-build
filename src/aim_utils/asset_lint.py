@@ -12,6 +12,7 @@ specifiers that make a build unreproducible.
 Each check reports the section of ci/docs/aim_conventions.md that explains the rule.
 """
 
+import ast
 import io
 import logging
 import re
@@ -52,7 +53,19 @@ INTERNAL_COMMENT_PATTERNS: Tuple[Pattern[str], ...] = (
     re.compile(r"\bController override\b", re.IGNORECASE),
     re.compile(r"\bAGENT NOTE\b", re.IGNORECASE),
     re.compile(r"\b[A-Z][A-Z0-9]+-\d{2,}\b"),
+    re.compile(r"\b(?:EAI|REFM|ADR)\b", re.IGNORECASE),
 )
+
+# Technical identifiers that look like a Jira key (a word, a hyphen and two or more digits) but are not
+# internal references: hash, protocol and standards names (SHA-256, HTTP-500, ISO 8601).
+# They are blanked before the patterns run, so a real key next to them is still found.
+ALLOWED_IDENTIFIER_RE = re.compile(r"\b(?:SHA|HTTP|ISO)-\d+\b")
+
+
+def _has_internal_reference(text: str, patterns: Iterable[Pattern[str]]) -> bool:
+    cleaned = ALLOWED_IDENTIFIER_RE.sub(" ", text)
+    return any(pattern.search(cleaned) for pattern in patterns)
+
 
 # A requirement line is acceptable only if it pins an exact version or an
 # immutable VCS revision. Anything looser resolves differently on a later build,
@@ -108,7 +121,7 @@ def _scan_lines(path: Path, patterns: Iterable[Pattern[str]], comments_only: boo
             if comment_start == -1:
                 continue
             haystack = line[comment_start:]
-        if any(pattern.search(haystack) for pattern in patterns):
+        if _has_internal_reference(haystack, patterns):
             hits.append(f"{path}:{number}: {line.strip()}")
     return hits
 
@@ -129,12 +142,45 @@ def _scan_python_comments(path: Path, patterns: Iterable[Pattern[str]]) -> List[
         for token in tokens:
             if token.type != tokenize.COMMENT:
                 continue
-            if any(pattern.search(token.string) for pattern in patterns):
+            if _has_internal_reference(token.string, patterns):
                 number = token.start[0]
                 line = lines[number - 1] if number - 1 < len(lines) else token.string
                 hits.append(f"{path}:{number}: {line.strip()}")
     except (tokenize.TokenError, SyntaxError, IndentationError) as exc:
         logger.warning(f"⚠️ Could not tokenize {path} to scan for internal comments: {exc}")
+    return hits
+
+
+def _scan_python_docstrings(path: Path, patterns: Iterable[Pattern[str]]) -> List[str]:
+    """Return "path:line: text" for every docstring line matching any pattern.
+
+    Module, class and function docstrings ship to users, so internal references in
+    them leak just like comments do. Only docstrings are scanned, not every string
+    literal, so messages and data that legitimately contain a keyword are not flagged.
+    """
+    hits: List[str] = []
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError) as exc:
+        logger.warning(f"⚠️ Could not parse {path} to scan its docstrings for internal references: {exc}")
+        return hits
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        first = node.body[0] if node.body else None
+        if not (
+            isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
+        ):
+            continue
+        # Split the raw source segment, not the evaluated string, so line numbers stay 1:1 with the file
+        # even with a backslash continuation or an escaped newline inside the docstring.
+        segment = ast.get_source_segment(source, first.value)
+        if segment is None:
+            continue
+        for offset, line in enumerate(segment.splitlines()):
+            if _has_internal_reference(line, patterns):
+                hits.append(f"{path}:{first.value.lineno + offset}: {line.strip()}")
     return hits
 
 
@@ -175,12 +221,13 @@ def check_placeholders_command(files: Sequence[Path], assets_path: str = DEFAULT
 @click.argument("files", nargs=-1, type=click.Path(path_type=Path))
 @assets_path_optional_option
 def check_internal_comments_command(files: Sequence[Path], assets_path: str = DEFAULT_ASSETS_ROOT) -> None:
-    """Fail on internal narration in asset YAML and Python source comments."""
+    """Fail on internal narration in asset YAML, Python source comments and Python docstrings."""
     targets = [p for p in _iter_files(files, assets_path, "**/*") if p.suffix.lower() in {".yaml", ".yml", ".py"}]
     hits: List[str] = []
     for path in targets:
         if path.suffix.lower() == ".py":
             hits.extend(_scan_python_comments(path, INTERNAL_COMMENT_PATTERNS))
+            hits.extend(_scan_python_docstrings(path, INTERNAL_COMMENT_PATTERNS))
         else:
             hits.extend(_scan_lines(path, INTERNAL_COMMENT_PATTERNS, comments_only=True))
     sys.exit(1 if _report(hits, "Internal comments", "public-repository-hygiene") else 0)

@@ -23,19 +23,19 @@ repos:
     exclude: &openfold3_vendored ^assets/instinct/mit/boltz2/image/src/rocm_triangle/((evoformer|primitives)\.py|LICENSE-APACHE-2\.0)$
 
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v6.0.0
+  rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
   hooks:
   - id: check-json
   - id: check-yaml
     exclude: ".*_template\\.yaml$"
   - id: end-of-file-fixer
-    exclude: "^docs/docs-aim/.*\\.md$|^docs/templates/.*$"
+    exclude: "^docs/templates/.*$"
   - id: check-toml
   - id: trailing-whitespace
-    exclude: "^docs/docs-aim/.*\\.md$|^docs/templates/.*$|^assets/instinct/mit/boltz2/image/src/rocm_triangle/((evoformer|primitives)\\.py|LICENSE-APACHE-2\\.0)$"
+    exclude: "^docs/templates/.*$|^assets/instinct/mit/boltz2/image/src/rocm_triangle/((evoformer|primitives)\\.py|LICENSE-APACHE-2\\.0)$"
 
-- repo: https://github.com/pre-commit/mirrors-prettier
-  rev: v4.0.0-alpha.8
+- repo: https://github.com/rbubley/mirrors-prettier
+  rev: c035d5c3fc2ce295b961030061d09de67d9203dc  # frozen: v3.10.1
   hooks:
   - id: prettier
     files: ^\.github/.*\.ya?ml$
@@ -46,7 +46,7 @@ repos:
     language_version: 26.13.0
 
 - repo: https://github.com/adrienverge/yamllint.git
-  rev: v1.38.0
+  rev: cba56bcde1fdd01c1deb3f945e69764c291a6530  # frozen: v1.38.0
   hooks:
   - id: yamllint
     files: ^\.github/.*\.ya?ml$
@@ -67,7 +67,7 @@ repos:
     args: [ -shellcheck= ]
 
 - repo: https://github.com/hadolint/hadolint
-  rev: v2.15.1
+  rev: 2eece55955ced00200be9729e9728cb7dacca505  # frozen: v2.15.1
   hooks:
   - id: hadolint-docker
     # Upstream's entry pulls ghcr.io/hadolint/hadolint unpinned by tag, which
@@ -85,7 +85,7 @@ repos:
     exclude: ^ci/manual-build
 
 - repo: https://github.com/psf/black
-  rev: 26.5.1
+  rev: 258e7dbf348bc23cb70b8cdf693481c04634ebcc  # frozen: 26.10.1
   hooks:
   - id: black
     language_version: python3.12
@@ -93,7 +93,7 @@ repos:
     exclude: *openfold3_vendored
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: a56c0b927e6465d37cae3e97d35d4d18ab2b96cd  # frozen: v0.16.9
+  rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
   hooks:
   - id: ruff-check
     # --fix rewrites the autofixable findings in place — import order (I001) and
@@ -103,7 +103,7 @@ repos:
     exclude: *openfold3_vendored
 
 - repo: https://github.com/pre-commit/mirrors-mypy
-  rev: v2.3.1
+  rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c  # frozen: v2.4.1
   hooks:
   - id: mypy
     args: [ "--config-file=pyproject.toml" ]
@@ -134,9 +134,9 @@ repos:
     # reports, editor/tooling config); anything else still triggers a run so
     # new code paths aren't silently skipped like an include-list would risk.
     # .github/ is deliberately NOT excluded: tests/ci/test_static_image_validation.py,
-    # test_validation_artifact_contents.py, test_validate_model_service.py, and
-    # test_aggregate_results.py all read workflow/action files directly, so changes
-    # under .github/ (workflows or actions) must still run pytest.
+    # test_validation_artifact_contents.py and other tests/ci modules read
+    # workflow/action files directly, so changes under .github/ (workflows or
+    # actions) must still run pytest.
     # requirements/ IS excluded despite tests/aim_runtime/evaluation/test_image_packaging.py
     # asserting on lock file paths: CI's fast-feedback.yaml isn't scoped by this hook and
     # always covers those tests, so a requirements/-only commit isn't silently untested.
@@ -167,6 +167,16 @@ repos:
     pass_filenames: false
     always_run: false
     files: ^assets/[^/]+/.*/profiles/.*\.yaml$
+
+- repo: local
+  hooks:
+  - id: check-profile-host-memory
+    name: "Profiles: check min_host_memory_gi fits the async worker"
+    entry: python3 ci/async/check_profile_host_memory.py
+    language: system
+    pass_filenames: false
+    always_run: false
+    files: ^(assets/[^/]+/.*/profiles/.*\.yaml|ci/accelerator-resources\.yaml)$
 
 - repo: local
   hooks:
@@ -206,22 +216,6 @@ repos:
 
 - repo: local
   hooks:
-  - id: generate-readme-docs
-    name: "Docs: regenerate README"
-    description: >-
-      Regenerate README docs for leaves affected by changed asset inputs or
-      shared templates. Registry-free, fix-in-place.
-    entry: ci/scripts/docs/generate-readme-hook.sh
-    language: script
-    pass_filenames: true
-    always_run: false
-    # The trigger MUST include the two shared inputs (docs/templates/README.md
-    # and docs/overview.md); without them a shared-template change would
-    # silently regenerate nothing.
-    files: ^(assets/[^/]+/.*/config\.yaml|assets/[^/]+/.*/metadata\.yaml|assets/[^/]+/.*/profiles/.*\.yaml|assets/[^/]+/.*/templates/(README|NOTES)\.md|docs/templates/README\.md|docs/overview\.md)$
-
-- repo: local
-  hooks:
   - id: check-canonical-name
     name: "Metadata: canonicalName matches asset path"
     description: Reject model canonical names that differ from <org>/<model>
@@ -245,27 +239,29 @@ repos:
 
 - repo: local
   hooks:
-  - id: check-internal-comments
-    name: "Assets: check for internal comments"
-    description: Reject agent narration and ticket references in published asset YAML
+  - id: check-internal-comments-yaml
+    name: "Assets: check for internal comments in YAML"
+    description: Reject agent narration and ticket references in published asset YAML and the aim-runtime package
     entry: python3 -m aim_utils.asset_lint check-internal-comments
     language: system
     types: [ yaml ]
     pass_filenames: true
     always_run: false
-    files: ^assets/.*\.(yaml|yml)$
+    exclude: ^tests/ci/.*\.(yaml|yml)$
+    files: ^(assets|src|tests)/.*\.(yaml|yml)$
 
 - repo: local
   hooks:
   - id: check-internal-comments-py
     name: "Assets: check for internal comments in Python source"
-    description: Reject Jira ticket IDs and agent narration in comments in specialized image Python files
+    description: Reject Jira ticket IDs and agent narration in comments and docstrings in AIM image, engine and base sources and aim-runtime Python files
     entry: python3 -m aim_utils.asset_lint check-internal-comments
     language: system
     types: [ python ]
     pass_filenames: true
     always_run: false
-    files: ^assets/.*/image/src/.*\.py$
+    exclude: ^tests/ci/.*\.py$
+    files: ^(assets/.*/src/.*\.py|src/.*\.py|tests/.*\.py)$
 
 - repo: local
   hooks:

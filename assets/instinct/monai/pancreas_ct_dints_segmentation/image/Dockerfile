@@ -22,7 +22,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # (build fails if hip is None — a CPU torch was silently installed over the base).
 RUN python3 -c "import torch, sys; print('torch:', torch.__version__, 'hip:', torch.version.hip); sys.exit(0 if torch.version.hip is not None else 'ROCm torch not installed')"
 
-ENV BENTOML_PORT=8000
+# Deliberately no BENTOML_PORT: it is a click envvar on `bentoml serve --port`,
+# applied after the service config, so it would override http={"port": ...}.
+# aim-runtime forwards AIM_PORT as `--arg port=...`, consumed in service.py.
 ENV AIM_ENGINE=bentoml
 
 # Fetch the MONAI bundle configs at build time so the service does not need

@@ -251,29 +251,40 @@ Checks belong to one of two scopes. `runtime` checks read the profile only, need
 - `--service-url <url>`: URL of a running service. Omit to have the CLI start and stop the server itself.
 - `--scope <runtime|offline>` (default: both): Repeat to select several, e.g. `--scope runtime --scope offline`.
 - `--config <path>`: Config YAML with per-run overrides, including warmup's own `max_warmup_time` budget.
-- `--timeout <seconds>` (default: `300`): Budget for the service to become ready, and the per-request timeout of each check.
+- `--startup-timeout <seconds>` (default: `3600`): How long to wait for the service to become ready before validating.
+- `--timeout <seconds>` (default: `300`): Per-request timeout of each check.
 - `--output-format <json|table|ci>` (default: `json`).
 
 **Checks** (vLLM images; `list-checks` prints the catalog for the image at hand):
 
-| Check | Scope | Verifies |
-|-------|-------|----------|
-| `profile_schema` | runtime | The profile validates against the Pydantic schema |
-| `engine_validation` | runtime | `engine_args` are accepted by vLLM's own argument parser |
-| `api_health` | offline | The service is up and serving a model |
-| `warmup` | offline | The first inference succeeds |
-| `completions_endpoint` | offline | `/v1/completions` is OpenAI-compatible |
-| `chat_completions_endpoint` | offline | `/v1/chat/completions` is OpenAI-compatible |
-| `tool_invocation` | offline | Tool/function calling works |
-| `tool_avoidance` | offline | Ordinary chat does not leak tool calls |
-| `structured_output` | offline | Constrained decoding, flat schema |
-| `structured_output_nested` | offline | Constrained decoding, nested schema |
-| `structured_output_choice` | offline | Constrained decoding, choice from a fixed set |
-| `reasoning` | offline | Reasoning prompts produce output |
+| Check | Scope | Modality | Verifies |
+|-------|-------|----------|----------|
+| `profile_schema` | runtime | all | The profile validates against the Pydantic schema |
+| `engine_validation` | runtime | all | `engine_args` are accepted by vLLM's own argument parser |
+| `api_health` | offline | all | The service is up and serving a model |
+| `warmup` | offline | all | The first inference succeeds |
+| `completions_endpoint` | offline | `generate` | `/v1/completions` is OpenAI-compatible |
+| `chat_completions_endpoint` | offline | `generate` | `/v1/chat/completions` is OpenAI-compatible |
+| `embeddings_endpoint` | offline | `embed` | `/v1/embeddings` is OpenAI-compatible |
+| `classify_endpoint` | offline | `classify` | `/classify` returns class probabilities |
+| `rerank_endpoint` | offline | `rerank` | `/v1/rerank` returns relevance scores |
+| `token_classify_endpoint` | offline | `token-classify` | `/pooling` returns per-token class probabilities |
+| `tool_invocation` | offline | `generate` | Tool/function calling works |
+| `tool_avoidance` | offline | `generate` | Ordinary chat does not leak tool calls |
+| `structured_output` | offline | `generate` | Constrained decoding, flat schema |
+| `structured_output_nested` | offline | `generate` | Constrained decoding, nested schema |
+| `structured_output_choice` | offline | `generate` | Constrained decoding, choice from a fixed set |
+| `reasoning` | offline | `generate` | Reasoning prompts produce output |
+| `lora_static` | offline | `generate` | Null adapters mounted at startup reproduce the unadapted completion |
+| `lora_dynamic` | offline | `generate` | An adapter written after startup is loaded and reproduces it |
 
-The last six run only when the profile declares the matching capability under `metadata.capabilities` (`tool_calling`, `structured_outputs`, `reasoning`), and are reported as skipped otherwise: `validate` returns a single exit code, so it must not fail a model for a capability it never claimed.
+A check runs only for the modalities in its Modality column: the pooling-task token the profile declares in `metadata.features` (`embed`, `classify`, `rerank` or `token-classify`), or `generate` when it declares none. Checks for other modalities are neither run nor reported, so a pooling profile reports the endpoint check of its modality and none of the completions or capability checks.
 
-The offline checks run in dependency order and stop early rather than pile up timeouts: nothing is attempted before the service reports a model, the behavioural checks are skipped if warmup fails, and the capability checks are skipped if either endpoint check fails.
+The six checks from `tool_invocation` to `reasoning` run only when the profile declares the matching token under `metadata.features` (`tool-calling`, `structured-outputs`, `reasoning`), and are reported as skipped otherwise: `validate` returns a single exit code, so it must not fail a model for a feature it never claimed. A pooling profile cannot declare these tokens; the profile schema rejects them.
+
+`lora_static` and `lora_dynamic` follow the same rule for an adapter feature under `metadata.features`. A null adapter is all zeros, so it must not change the output. Its layout is read from the checkpoint `config.json` already in the model cache; the check does not download a model. For an adapter profile, the server that `validate` starts has `AIM_ADAPTER_MODE`, `AIM_ADAPTER_SOURCE` and `AIM_ADAPTER_REFRESH_INTERVAL` removed, so the baseline stays unadapted when the caller requested dynamic mode or mounted adapters. `lora_static` first checks that this server serves no adapter and saves its greedy completion. A failure there is reported without restarting. Otherwise it restarts with `AIM_ADAPTER_MAX_COUNT` (default 8) null adapters in a temporary `AIM_ADAPTER_SOURCE`, and checks that each one is listed, that the first reproduces the saved completion, and that all of them answer in a parallel burst. Requests that share a batch can round differently, so a burst completion that differs is sent again alone: it is a warning if it then matches, and a failure if it does not. For `adapters`, `lora_dynamic` restarts the server once more in dynamic mode, writes one adapter after the server is ready, and checks that it is loaded and reproduces the saved completion. `adapters-scale-only` skips `lora_dynamic`. The first start waits up to `--startup-timeout`. Each restart waits up to 120 seconds for the previous server to release its port and for allocated VRAM to come within 256 MB of the reading taken before the first start, then waits up to `--startup-timeout`, at most 900 seconds. Because the checks restart the server, they are skipped with `--service-url`.
+
+The offline checks run in dependency order and stop early rather than pile up timeouts: nothing is attempted before the service reports a model, the behavioural checks are skipped if warmup fails, and the capability checks are skipped if an endpoint check fails. `lora_static` is reported as failed without a restart if the unadapted server fails its health or endpoint checks, or if its own baseline check fails, and `lora_dynamic` fails the same way unless the profile is `adapters-scale-only`, which leaves it skipped.
 
 ```bash
 # Profile-only validation. No service, no GPU, milliseconds.
@@ -292,7 +303,7 @@ docker run --rm \
 
 ## List checks (`list-checks`)
 
-Prints the checks this image can run, with each one's result type and scope. Reads the profile only — no service, no accelerator — so CI can ask an image what it supports before deciding what to run. Exit code is `0` unless the profile cannot be resolved.
+Prints the checks this image can run, with each one's result type, scope and the modalities it applies to (`all`, or the modality values; JSON `applies_to` is `null` or a list). Reads the profile only — no service, no accelerator — so CI can ask an image what it supports before deciding what to run. Exit code is `0` unless the profile cannot be resolved.
 
 Only checks the image actually implements are listed; planned ones are deliberately absent, so the output is a contract rather than a roadmap.
 
@@ -306,11 +317,15 @@ docker run --rm aim-base:0.11 list-checks --output-format json
 ```
 
 ```
-Name                       Type           Scope      Description
--------------------------------------------------------------------------------
-profile_schema             pass_fail      runtime    Pydantic schema validation
-engine_validation          pass_fail      runtime    vLLM-specific argument checks
-api_health                 pass_fail      offline    Service serves a model
+Name                        Type           Scope      Applies to       Description
+----------------------------------------------------------------------------------
+profile_schema              pass_fail      runtime    all              Pydantic schema validation
+engine_validation           pass_fail      runtime    all              vLLM-specific argument checks
+api_health                  pass_fail      offline    all              Service serves a model
+warmup                      pass_fail      offline    all              First inference succeeds
+completions_endpoint        pass_fail      offline    generate         /v1/completions is OpenAI-compatible
+...
+embeddings_endpoint         pass_fail      offline    embed            /v1/embeddings is OpenAI-compatible
 ...
 ```
 
@@ -349,7 +364,7 @@ docker run --rm \
 
 ### Benchmark Configuration
 
-The config YAML defines suites as lists of `[ISL, OSL, concurrency, num_prompts]` tuples. Suite selection priority: `ACTIVE_SUITE` env var > first matching `suite_selection` rule > deprecated `accelerator_count_suite_map` entry > `active_config` fallback.
+The config YAML defines suites as lists of `[ISL, OSL, concurrency, num_prompts]` tuples. Suite selection priority: `ACTIVE_SUITE` env var > first matching `suite_selection` rule > deprecated `accelerator_count_suite_map` entry > `active_config` fallback. Rules match `accelerator_type` against `AIM_ACCELERATOR_TYPE` and `accelerator_count` against the tensor-parallel degree in the profile ID.
 
 ```yaml
 active_config: "my_suite"
@@ -373,11 +388,12 @@ settings:
   num_warmups: 5
   trust_remote_code: null
   percentile_metrics: "ttft,tpot,itl,e2el"
+  pooling_percentile_metrics: "e2el"
   metric_percentiles: "75,90,99"
   dataset_name: "random"
 ```
 
-Rules are evaluated in order. The packaged config selects `epyc_quick` for CPU and GPU suites by accelerator count; `epyc_quick` contains five points sampled from `epyc_full_sweep`, while `epyc_full_sweep` (24 points) stays opt-in through `ACTIVE_SUITE`.
+Rules are evaluated in order. Besides `accelerator_type` and `accelerator_count`, a rule can match `modality`: `generate`, or the pooling-task token the profile declares in `metadata.features` (`embed`, `classify`, `rerank` or `token-classify`); a list matches any of its values. The packaged config selects `pooling` for pooling profiles (ISL 256/1024/8192/32768 × concurrency 1/8/64/128, OSL 0; configurations longer than the profile's `max-model-len` are dropped), `epyc_quick` for CPU and GPU suites by accelerator count; `epyc_quick` contains five points sampled from `epyc_full_sweep`, while `epyc_full_sweep` (24 points) stays opt-in through `ACTIVE_SUITE`.
 
 `suite_selection` replaces the older `accelerator_count_suite_map`, which mapped an accelerator count straight to a suite name. A config that still uses the old key keeps selecting the suite it maps to, and logs a deprecation warning; the key will be removed in a future release. Defining `suite_selection` takes precedence, so a config can be migrated without deleting the old key first.
 
@@ -401,12 +417,14 @@ Runs accuracy evaluation against a running AIM service using [lm-evaluation-harn
 **Options:**
 - `--profile <name>`: Profile name. Defaults to the auto-detected profile.
 - `--service-url <url>`: URL of the running service. Defaults to `http://localhost:{profile.port}`.
-- `--config <path>`: Evaluation config YAML with per-run overrides (tasks, `num_fewshot`, `limit`, `data_dir`). Defaults to the config shipped in the image. Under the chat template, the shipped config replaces the stop strings of lm-eval's tasks with `</s>` and `<|im_end|>`, so a model that restates the question is not cut off at `Question:`. `backend_args: {gen_kwargs: {}}` restores the stops of each task.
-- `--timeout <seconds>` (default: `1800`): Timeout for the evaluation run.
+- `--config <path>`: Evaluation config YAML with per-run overrides (tasks, `num_fewshot`, `limit`, `data_dir`). Defaults to the config shipped in the image, overlaid by the model's own `evaluation-config.yaml` when the model ships one (`assets/<family>/<org>/<model>/evaluation-config.yaml`, copied to `/workspace/aim-runtime/model/` in the model image); `--config` beats both. Under the chat template, the shipped config replaces the stop strings of lm-eval's tasks with `</s>` and `<|im_end|>`, so a model that restates the question is not cut off at `Question:`. `backend_args: {gen_kwargs: {}}` restores the stops of each task.
+- `--timeout <seconds>` (default: `1800`): Timeout for the evaluation run. The pooling backend does not enforce it yet: its dataset downloads, reference inference and requests have per-request timeouts only.
 - `--output-dir <path>`: Directory for result files. Omit to report to stdout only.
 - `--startup-timeout <seconds>` (default: `120`): How long to wait for service readiness before evaluating.
 - `--output-format <json|table|ci>` (default: `json`).
 - `--start-service`: Start the model server for the profile, score it, then stop it. Use this where nothing else serves the profile, such as a batch container that runs one command. An explicit `--service-url` still wins, and no server is started. The flag also changes the wait: with `--start-service`, the CLI waits up to `--startup-timeout` for the service at that URL to answer, and without it, the CLI evaluates at once.
+
+**Pooling profiles** are scored by the `pooling` backend instead of lm-eval, on the tasks of their modality: `stsb` and `reference` for `embed`, `mmlu_pro_category` and `reference` for `classify`, `lettucedetect` and `reference` for `token-classify`; `rerank` has none yet. Task names that are not pooling tasks (such as the shipped `gsm8k`) are ignored and logged, as a warning when one looks like a misspelled pooling task. `reference` compares the served outputs with an HF Transformers FP32 model on fixed inputs. Its `backend_args`: `reference_device` (default `cuda` when available), `reference_max_tokens` (default `8192`), and `reference_threshold`, which fails the task when the agreement falls below it (unset by default). `token_threshold` (default `0.5`) is the hallucination probability above which `lettucedetect` flags a token.
 
 **Output files** (written to `--output-dir`):
 

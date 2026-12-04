@@ -92,7 +92,6 @@ RUN /opt/conda/bin/mamba install -n base -c conda-forge -c bioconda --yes \
     && /opt/conda/bin/conda clean --all --yes
 
 ENV ROCM_PATH=/opt/rocm
-ENV PYTORCH_ROCM_ARCH="gfx90a;gfx942"
 ENV CONDA_PREFIX=/opt/conda
 # Deliberately no BENTOML_PORT: it is a click envvar on `bentoml serve --port`,
 # which the CLI applies *after* the service config, so it silently overrides the

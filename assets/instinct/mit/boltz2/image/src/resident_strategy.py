@@ -6,8 +6,8 @@
 
 Lightning's ``SingleDeviceStrategy`` moves the module to the device when a
 ``Trainer`` starts and back to the CPU in ``Strategy.teardown``. A served model
-is built once and reused, so that round trip copies about 5100 tensors per
-request (about 0.6 s). This strategy skips both moves when the module is already
+is built once and reused, so that round trip copies every parameter tensor on
+each request. This strategy skips both moves when the module is already
 on the target device. Teardown still releases the precision plugin, the
 accelerator (CUDA cache) and the checkpoint IO.
 """

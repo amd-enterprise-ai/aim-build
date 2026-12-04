@@ -86,7 +86,7 @@ command, and execs it.
 | Variable | Value | Why |
 |---|---|---|
 | `AIM_ID` | `openfold/openfold3` | Selects this model's profile dir. |
-| `AIM_PROFILE_ID` | `bentoml-mi300x-fp16-tp<N>-latency`, N ∈ {1, 2, 4, 8} | Pins one OF3 profile explicitly, so selection cannot depend on detected hardware. All four share the same recipe and differ only in accelerator count. See "TorchInductor" below for what they compile. |
+| `AIM_PROFILE_ID` | `bentoml-<gpu>-fp16-tp<N>-latency`, gpu ∈ {mi300x, mi250x, mi350p, mi355x, r9700, w7900}, N ∈ {1, 2, 4, 8} | Pins one OF3 profile explicitly, so selection cannot depend on detected hardware. The Instinct profiles share the MI300X long-sequence recipe and differ only in accelerator model and count. The W7900 profiles also set `TORCH_BLAS_PREFER_HIPBLASLT` to `0`. See "TorchInductor" below for what they compile. |
 | `AIM_ACCELERATOR_COUNT` | `auto`, `1`, `2`, `4` or `8` | Constrains profile selection. The selected profile's `accelerator_count` is forwarded to BentoML and fixes the worker count. Set an integer when the detector may report more physical GPUs than the deployment should use. |
 | `AIM_PORT` | `8000` (default) | Port BentoML binds. |
 
@@ -251,8 +251,8 @@ gives up first.
 ### Token and atom bucketing
 
 `torch.compile(dynamic=False)` compiles a new graph for every distinct
-`(token, atom)` shape. With `OPENFOLD3_BUCKET=1` (on in all shipped MI300X
-latency profiles) the model zero-pads each request up to the next step on a
+`(token, atom)` shape. With `OPENFOLD3_BUCKET=1` (on in every shipped
+latency profile) the model zero-pads each request up to the next step on a
 fixed ladder and masks the filler. Each step is one fixed size. Two requests
 that land on the same step share one Inductor graph. Profile
 `env_vars` overwrite `docker -e`; a second profile is required to turn

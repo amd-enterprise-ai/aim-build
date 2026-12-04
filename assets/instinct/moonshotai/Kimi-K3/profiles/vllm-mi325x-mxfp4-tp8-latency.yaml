@@ -16,7 +16,7 @@ metadata:
   metric: latency
   precision: fp4
   primary: true
-  type: unoptimized
+  type: optimized
 engine_args:
   compilation-config:
     cudagraph_mode: FULL_DECODE_ONLY
@@ -36,6 +36,9 @@ engine_args:
   max-num-seqs: 128
   mm-encoder-tp-mode: data
   no-enable-log-requests: null
+  quantization-config:
+    moe:
+      weight: int4_per_group_32
   reasoning-parser: kimi_k3
   tensor-parallel-size: 8
   tool-call-parser: kimi_k3
@@ -46,7 +49,6 @@ env_vars:
   TORCH_BLAS_PREFER_HIPBLASLT: '1'
   VLLM_ENGINE_READY_TIMEOUT_S: '3600'
   VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS: '1800'
-  VLLM_ROCM_QUICK_REDUCE_QUANTIZATION: INT4
   VLLM_ROCM_USE_AITER: '1'
   VLLM_ROCM_USE_AITER_MOE_SITUV2: '1'
   VLLM_USE_BREAKABLE_CUDAGRAPH: '0'

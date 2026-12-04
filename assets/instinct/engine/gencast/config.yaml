@@ -1,0 +1,27 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Engine image: weathernext, BentoML and the GenCast serving code, on top of the
+# public ROCm JAX image.
+#
+# One image serves any GenCast checkpoint, one per process, chosen at container
+# start by GENCAST_CHECKPOINT (default "GenCast 0p25deg Operational <2022.npz").
+#
+# base_image is what this builds FROM, and mirrors the BASE_IMAGE default in the
+# Dockerfile.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: rocm
+  base_repository: jax
+  base_tag: rocm7.2.4-jax0.8.2-py3.12
+specialized: true
+
+dockerfile: assets/instinct/engine/gencast/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  deployment: docs/templates/DEPLOYMENT.bentoml.md
+# The engine is not an AIM; only the model images built on it are documented.
+docs:
+  standalone: false

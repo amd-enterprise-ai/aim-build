@@ -1,0 +1,307 @@
+diff --git a/mattergen/common/gemnet/gemnet.py b/mattergen/common/gemnet/gemnet.py
+index 51dbe64..bee83bc 100644
+--- a/mattergen/common/gemnet/gemnet.py
++++ b/mattergen/common/gemnet/gemnet.py
+@@ -13,8 +13,7 @@ from typing import Optional, Tuple
+ # import numpy as np
+ import torch
+ import torch.nn as nn
+-from torch_scatter import scatter
+-from torch_sparse import SparseTensor
++from mattergen.common.utils.scatter_ops import scatter, triplet_rows
+ 
+ from mattergen.common.gemnet.layers.atom_update_block import OutputBlock
+ from mattergen.common.gemnet.layers.base_layers import Dense
+@@ -402,17 +401,13 @@ class GemNetT(torch.nn.Module):
+         # Possibly contains multiple copies of the same edge (for periodic interactions)
+         pyg_device = get_pyg_device() if idx_s.device != torch.device("cpu") else idx_s.device
+         torch_device = get_device() if idx_s.device != torch.device("cpu") else idx_s.device
+-        adj = SparseTensor(
+-            row=idx_t.to(pyg_device),
+-            col=idx_s.to(pyg_device),
+-            value=value.to(pyg_device),
+-            sparse_sizes=(num_atoms.to(pyg_device), num_atoms.to(pyg_device)),
++        # Edge indices (b->a, c->a) for triplets: the edges into the target of each edge, as
++        # SparseTensor(row=idx_t, col=idx_s, value=arange(E))[idx_t] gives them.
++        id3_ba, id3_ca = triplet_rows(
++            idx_t.to(pyg_device), idx_s.to(pyg_device), num_atoms.to(pyg_device), idx_t.to(pyg_device)
+         )
+-        adj_edges = adj[idx_t.to(pyg_device)].to(torch_device)
+-
+-        # Edge indices (b->a, c->a) for triplets.
+-        id3_ba = adj_edges.storage.value().to(torch_device)
+-        id3_ca = adj_edges.storage.row().to(torch_device)
++        id3_ba = value.to(pyg_device)[id3_ba].to(torch_device)
++        id3_ca = id3_ca.to(torch_device)
+ 
+         # Remove self-loop triplets
+         # Compare edge indices, not atom indices to correctly handle periodic interactions
+diff --git a/mattergen/common/gemnet/gemnet_ctrl.py b/mattergen/common/gemnet/gemnet_ctrl.py
+index 40ee197..61026a4 100644
+--- a/mattergen/common/gemnet/gemnet_ctrl.py
++++ b/mattergen/common/gemnet/gemnet_ctrl.py
+@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
+ # import numpy as np
+ import torch
+ import torch.nn as nn
+-from torch_scatter import scatter
++from mattergen.common.utils.scatter_ops import scatter
+ 
+ from mattergen.common.data.types import PropertySourceId
+ from mattergen.common.gemnet.gemnet import GemNetT, ModelOutput
+diff --git a/mattergen/common/gemnet/layers/atom_update_block.py b/mattergen/common/gemnet/layers/atom_update_block.py
+index d3ae364..21d37dc 100644
+--- a/mattergen/common/gemnet/layers/atom_update_block.py
++++ b/mattergen/common/gemnet/layers/atom_update_block.py
+@@ -8,7 +8,7 @@ Adapted from https://github.com/FAIR-Chem/fairchem/blob/main/src/fairchem/core/m
+ from typing import Tuple
+ 
+ import torch
+-from torch_scatter import scatter
++from mattergen.common.utils.scatter_ops import scatter
+ 
+ from mattergen.common.gemnet.initializers import he_orthogonal_init
+ from mattergen.common.gemnet.layers.base_layers import Dense, ResidualLayer
+diff --git a/mattergen/common/gemnet/utils.py b/mattergen/common/gemnet/utils.py
+index b675da5..2b937c6 100644
+--- a/mattergen/common/gemnet/utils.py
++++ b/mattergen/common/gemnet/utils.py
+@@ -9,7 +9,7 @@ import json
+ from typing import Any, Dict, Optional, Tuple
+ 
+ import torch
+-from torch_scatter import segment_csr
++from mattergen.common.utils.scatter_ops import segment_csr
+ 
+ 
+ def read_json(path: str) -> Dict:
+diff --git a/mattergen/common/utils/lattice_score.py b/mattergen/common/utils/lattice_score.py
+index a4bc608..44ea177 100644
+--- a/mattergen/common/utils/lattice_score.py
++++ b/mattergen/common/utils/lattice_score.py
+@@ -2,7 +2,7 @@
+ # Licensed under the MIT License.
+ 
+ import torch
+-from torch_scatter import scatter_add
++from mattergen.common.utils.scatter_ops import scatter_add
+ 
+ 
+ def edge_score_to_lattice_score_frac_symmetric(
+diff --git a/mattergen/common/utils/ocp_graph_utils.py b/mattergen/common/utils/ocp_graph_utils.py
+index 3916933..65e860d 100644
+--- a/mattergen/common/utils/ocp_graph_utils.py
++++ b/mattergen/common/utils/ocp_graph_utils.py
+@@ -10,7 +10,7 @@ import sys
+ 
+ import numpy as np
+ import torch
+-from torch_scatter import segment_coo, segment_csr
++from mattergen.common.utils.scatter_ops import segment_coo, segment_csr
+ 
+ from mattergen.common.utils.globals import get_pyg_device
+ 
+diff --git a/mattergen/common/utils/scatter_ops.py b/mattergen/common/utils/scatter_ops.py
+new file mode 100644
+index 0000000..5ba419f
+--- /dev/null
++++ b/mattergen/common/utils/scatter_ops.py
+@@ -0,0 +1,120 @@
++# Copyright © Advanced Micro Devices, Inc., or its affiliates.
++#
++# SPDX-License-Identifier: MIT
++
++"""Pure-PyTorch stand-ins for the torch_scatter and torch_sparse operations MatterGen uses.
++
++torch_scatter and torch_sparse are compiled extensions that have no build for every GPU
++platform. MatterGen uses five of their operations, all of which reduce to torch's own
++scatter_add_, scatter_reduce_, argsort and repeat_interleave:
++
++  * scatter(src, index, dim, dim_size, reduce) with reduce in sum, add, mean, max, min, mul;
++  * scatter_add(src, index, dim, dim_size);
++  * segment_coo(src, index, dim_size, reduce) for a 1-D sorted index;
++  * segment_csr(src, indptr, reduce) for a 1-D indptr;
++  * triplet_rows(row, col, num_nodes, rows), which replaces
++    ``SparseTensor(row=row, col=col, value=arange(E), sparse_sizes=(n, n))[rows]`` and returns
++    the selected entries' values and output rows, as GemNet's triplet construction reads them.
++
++The semantics follow torch_scatter 2.1.2 and torch_sparse 0.6.18: an empty group reduces to 0
++(1 for a product), and a mean divides by the group's size clamped to at least 1.
++"""
++
++import torch
++
++_REDUCE = {"max": "amax", "min": "amin", "mul": "prod"}
++
++
++def _broadcast(index: torch.Tensor, src: torch.Tensor, dim: int) -> torch.Tensor:
++    if index.dim() == 1:
++        for _ in range(dim):
++            index = index.unsqueeze(0)
++    for _ in range(index.dim(), src.dim()):
++        index = index.unsqueeze(-1)
++    return index.expand_as(src)
++
++
++def scatter(
++    src: torch.Tensor,
++    index: torch.Tensor,
++    dim: int = -1,
++    out: torch.Tensor | None = None,
++    dim_size: int | None = None,
++    reduce: str = "sum",
++) -> torch.Tensor:
++    if out is not None:
++        raise NotImplementedError("scatter(out=...) is not used by MatterGen")
++    dim = dim if dim >= 0 else src.dim() + dim
++    idx = _broadcast(index, src, dim)
++    if dim_size is None:
++        dim_size = int(index.max()) + 1 if index.numel() else 0
++    size = list(src.shape)
++    size[dim] = int(dim_size)
++    if reduce in ("sum", "add"):
++        return src.new_zeros(size).scatter_add_(dim, idx, src)
++    if reduce == "mean":
++        total = src.new_zeros(size).scatter_add_(dim, idx, src)
++        count = src.new_zeros(size).scatter_add_(dim, idx, torch.ones_like(src))
++        count = count.clamp(min=1)
++        return total / count if total.is_floating_point() else total.div(count, rounding_mode="floor")
++    if reduce in _REDUCE:
++        # An empty group keeps the start value: 1 for a product, 0 otherwise, as in torch_scatter.
++        start = src.new_ones(size) if reduce == "mul" else src.new_zeros(size)
++        return start.scatter_reduce_(dim, idx, src, reduce=_REDUCE[reduce], include_self=False)
++    raise ValueError("unknown reduce %r" % reduce)
++
++
++def scatter_add(
++    src: torch.Tensor,
++    index: torch.Tensor,
++    dim: int = -1,
++    out: torch.Tensor | None = None,
++    dim_size: int | None = None,
++) -> torch.Tensor:
++    return scatter(src, index, dim, out, dim_size, reduce="sum")
++
++
++def segment_coo(
++    src: torch.Tensor,
++    index: torch.Tensor,
++    out: torch.Tensor | None = None,
++    dim_size: int | None = None,
++    reduce: str = "sum",
++) -> torch.Tensor:
++    if index.dim() != 1:
++        raise NotImplementedError("segment_coo with a multi-dimensional index is not used by MatterGen")
++    return scatter(src, index, 0, out, dim_size, reduce)
++
++
++def segment_csr(
++    src: torch.Tensor,
++    indptr: torch.Tensor,
++    out: torch.Tensor | None = None,
++    reduce: str = "sum",
++) -> torch.Tensor:
++    if indptr.dim() != 1:
++        raise NotImplementedError("segment_csr with a multi-dimensional indptr is not used by MatterGen")
++    counts = indptr[1:] - indptr[:-1]
++    segments = torch.repeat_interleave(torch.arange(counts.numel(), device=src.device), counts)
++    return scatter(src[: int(indptr[-1])], segments, 0, out, counts.numel(), reduce)
++
++
++def triplet_rows(
++    row: torch.Tensor, col: torch.Tensor, num_nodes: int | torch.Tensor, rows: torch.Tensor
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Entries of the sparse matrix (row, col, value=arange(E)) in the rows ``rows``, row by row.
++
++    Returns (value, out_row) of every selected entry: the entries of row ``rows[i]``, sorted by
++    column as torch_sparse sorts them, come out with out_row ``i``.
++    """
++    n = int(num_nodes)
++    perm = torch.argsort(row * n + col, stable=True)
++    counts = torch.bincount(row, minlength=n)
++    rowptr = torch.cumsum(counts, 0) - counts
++    per_row = counts[rows]
++    out_row = torch.repeat_interleave(torch.arange(rows.numel(), device=rows.device), per_row)
++    first = torch.repeat_interleave(rowptr[rows], per_row)
++    offset = torch.arange(out_row.numel(), device=rows.device) - torch.repeat_interleave(
++        torch.cumsum(per_row, 0) - per_row, per_row
++    )
++    return perm[first + offset], out_row
+diff --git a/mattergen/diffusion/corruption/d3pm_corruption.py b/mattergen/diffusion/corruption/d3pm_corruption.py
+index 0dd82dd..2ade610 100644
+--- a/mattergen/diffusion/corruption/d3pm_corruption.py
++++ b/mattergen/diffusion/corruption/d3pm_corruption.py
+@@ -4,7 +4,7 @@
+ from typing import Optional, Tuple, Union
+ 
+ import torch
+-from torch_scatter import scatter_add
++from mattergen.common.utils.scatter_ops import scatter_add
+ 
+ from mattergen.diffusion.corruption.corruption import B, Corruption, maybe_expand
+ from mattergen.diffusion.d3pm import d3pm
+diff --git a/mattergen/diffusion/corruption/sde_lib.py b/mattergen/diffusion/corruption/sde_lib.py
+index 309145a..60f64fc 100644
+--- a/mattergen/diffusion/corruption/sde_lib.py
++++ b/mattergen/diffusion/corruption/sde_lib.py
+@@ -20,7 +20,7 @@ from typing import Callable, Optional, Protocol, Tuple, Union
+ 
+ import numpy as np
+ import torch
+-from torch_scatter import scatter_add
++from mattergen.common.utils.scatter_ops import scatter_add
+ 
+ from mattergen.diffusion.corruption.corruption import B, Corruption, maybe_expand
+ from mattergen.diffusion.data.batched_data import BatchedData
+diff --git a/mattergen/diffusion/data/batched_data.py b/mattergen/diffusion/data/batched_data.py
+index 5dad923..a450bc0 100644
+--- a/mattergen/diffusion/data/batched_data.py
++++ b/mattergen/diffusion/data/batched_data.py
+@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
+ from typing import Any, Mapping, Protocol, Sequence, TypeVar, runtime_checkable
+ 
+ import torch
+-from torch_scatter import scatter
++from mattergen.common.utils.scatter_ops import scatter
+ 
+ T = TypeVar("T")
+ 
+diff --git a/mattergen/diffusion/sampling/predictors_correctors.py b/mattergen/diffusion/sampling/predictors_correctors.py
+index 0a4800b..e32b84c 100644
+--- a/mattergen/diffusion/sampling/predictors_correctors.py
++++ b/mattergen/diffusion/sampling/predictors_correctors.py
+@@ -11,7 +11,7 @@
+ import abc
+ 
+ import torch
+-from torch_scatter import scatter_add
++from mattergen.common.utils.scatter_ops import scatter_add
+ 
+ from mattergen.diffusion.corruption.corruption import maybe_expand
+ from mattergen.diffusion.corruption.sde_lib import (
+diff --git a/mattergen/diffusion/training/field_loss.py b/mattergen/diffusion/training/field_loss.py
+index a650fd7..d76cb64 100644
+--- a/mattergen/diffusion/training/field_loss.py
++++ b/mattergen/diffusion/training/field_loss.py
+@@ -4,7 +4,7 @@
+ from typing import Literal, Protocol
+ 
+ import torch
+-from torch_scatter import scatter
++from mattergen.common.utils.scatter_ops import scatter
+ 
+ from mattergen.diffusion.corruption.corruption import Corruption
+ from mattergen.diffusion.corruption.sde_lib import maybe_expand
+diff --git a/mattergen/diffusion/training/metrics.py b/mattergen/diffusion/training/metrics.py
+index 86ae919..bfe6d6a 100644
+--- a/mattergen/diffusion/training/metrics.py
++++ b/mattergen/diffusion/training/metrics.py
+@@ -4,7 +4,7 @@
+ from typing import Dict, Iterable, Protocol
+ 
+ import torch
+-from torch_scatter import scatter
++from mattergen.common.utils.scatter_ops import scatter
+ 
+ from mattergen.diffusion.corruption.multi_corruption import MultiCorruption
+ from mattergen.diffusion.data.batched_data import BatchedData

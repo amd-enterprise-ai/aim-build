@@ -5,7 +5,7 @@
 """Start-up warm-up prediction for the TorchInductor-compiled Boltz-2 modules.
 
 The first prediction after start-up pays all Dynamo/Inductor compiles of the
-wrapped modules (about 100 s). :func:`run_warmup` runs synthetic predictions
+wrapped modules. :func:`run_warmup` runs synthetic predictions
 before the service accepts requests, so no user request pays them.
 
 The warm-up goes through the same ``run_boltz2_prediction`` path as a user
@@ -184,11 +184,6 @@ class WarmupReport:
     compiles_during_warmup: dict[str, dict[str, int]] = field(default_factory=dict)
     _baseline_compiles: dict[str, dict[str, int]] = field(default_factory=dict, repr=False)
 
-    @property
-    def settled(self) -> bool:
-        """True once the warm-up is over (or was never going to run)."""
-        return self.state not in (STATE_PENDING, STATE_RUNNING)
-
     def to_dict(self, status: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
         """The report, plus the compiles caused by user traffic since the warm-up.
 
@@ -230,9 +225,8 @@ def run_warmup(
     input reaches (for example the long-sequence triangle multiply graph).
 
     ``report.state`` is ``running`` while this runs and ``done`` or ``failed``
-    after. A failure is logged and recorded and does not raise: the compiled
-    modules fall back to compiling on the first user request, which is slow but
-    correct.
+    after. A failure is logged and recorded and does not raise; the caller
+    decides what a failed warm-up means for readiness.
     """
     report.state = STATE_RUNNING
     before = _compile_totals(status_fn())
@@ -264,9 +258,7 @@ def run_warmup(
     except Exception as exc:  # noqa: BLE001 - recorded, see docstring
         report.state = STATE_FAILED
         report.error = f"{type(exc).__name__}: {exc}"
-        logger.error(
-            "Start-up warm-up failed; the first user request will compile instead: %s", report.error, exc_info=True
-        )
+        logger.error("Start-up warm-up step failed: %s", report.error, exc_info=True)
     report.duration_s = round(time.monotonic() - started, 3)
     after = _compile_totals(status_fn())
     report.compiles_during_warmup = {

@@ -74,7 +74,9 @@ env_vars:
 ```
 
 A custom general profile can look the same, but it should not contain `aim_id` and `model_id`. Also, `metadata.type`
-should be set to `general`. See [Profile Structure](https://github.com/amd-enterprise-ai/aim-build/blob/main/docs/aim_architecture.md#32-profile-structure)
+should be set to `general`. A profile that serves a vLLM pooling model (`runner: pooling` in `engine_args`) also
+declares its task in `metadata.features`: `embed`, `classify`, `rerank` or `token-classify`. Without it the profile
+loads, but `aim-runtime validate` and `benchmark` treat it as a text-generation profile. See [Profile Structure](https://github.com/amd-enterprise-ai/aim-build/blob/main/docs/aim_architecture.md#32-profile-structure)
 chapter in the development documentation for details on each field.
 
 ### Usage with Docker

@@ -1,0 +1,34 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      description:
+        full: "GLM-5.3-Flash is a ~321B-parameter natively multimodal Mixture-of-Experts model (18B active) from Z.ai combining KDA linear-attention layers with NoPE sparse MLA. The default checkpoint is native FP8 (~306 GiB). Supports tool use and reasoning parsers (glm47/glm45)."
+      hfToken:
+        required: false
+      model:
+        canonicalName: "zai-org/GLM-5.3-Flash"
+        publisher: "Z.ai"
+        source: "https://huggingface.co/zai-org/GLM-5.3-Flash"
+        tags:
+        - "text-generation"
+        - "chat"
+        - "reasoning"
+        - "tool-use"
+        variants:
+        - "zai-org/GLM-5.3-Flash"
+      release:
+        notes: ""
+      title: "GLM-5.3-Flash"
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: ""
+      licenses: "MIT"
+      description: "GLM-5.3-Flash MoE language model with hybrid sparse/linear attention."
+      documentation: ""
+      source: "https://github.com/amd-enterprise-ai/aim-build"

@@ -11,7 +11,7 @@ anyio==4.12.1
 
 # request/response models and image IO
 pydantic==2.13.4
-pillow==11.3.0
+pillow==13.0.0
 
 # DINOv2 lightweight runtime imports. torch/numpy stay inherited from the ROCm base.
 omegaconf==2.3.1

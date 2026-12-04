@@ -149,8 +149,14 @@ class MetadataManager(AssetManager):
     def __init__(self):
         super().__init__(enforce_double_quotes=True)
 
-    def get_yamls(self, canonical_name: Optional[CanonicalName] = None) -> List[Path]:
-        descriptors: List[AssetDescriptor] = self.get_descriptors(canonical_name=canonical_name)
+    def get_yamls(self, canonical_name: Optional[CanonicalName] = None, **kwargs: Any) -> List[Path]:
+        skip_keys = {"skip_base", "skip_custom", "skip_model_specific"}
+
+        for key, value in kwargs.items():
+            if key in skip_keys:
+                kwargs[key] = bool(value)
+
+        descriptors: List[AssetDescriptor] = self.get_descriptors(canonical_name=canonical_name, **kwargs)
 
         metadata_paths = set()
 

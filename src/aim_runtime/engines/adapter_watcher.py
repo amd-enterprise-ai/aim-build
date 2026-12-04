@@ -23,10 +23,14 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import requests
 
 from aim_runtime.engines.adapters import ADAPTER_CONFIG_FILENAME, ADAPTER_WEIGHT_FILENAMES, enumerate_adapters
+
+if TYPE_CHECKING:
+    from aim_runtime.config import AIMConfig
 
 logger = logging.getLogger(__name__)
 
@@ -166,3 +170,34 @@ class AdapterWatcher:
             return False
         logger.info(f"Unloaded adapter '{name}'")
         return True
+
+
+def build_adapter_watcher(config: AIMConfig) -> AdapterWatcher:
+    """The dynamic-mode watcher for the server ``config`` describes."""
+    return AdapterWatcher(
+        source=config.adapter_source,
+        max_rank=config.adapter_max_rank,
+        base_url=f"http://localhost:{config.port}",
+        refresh_interval=config.adapter_refresh_interval,
+    )
+
+
+def wait_for_engine_ready(proc: Any, port: int, timeout_seconds: int = 600) -> None:
+    """Block until the engine answers ``/v1/models`` or ``proc`` exits.
+
+    The watcher starts loading adapters only after this returns. A timeout is
+    logged and the watcher starts anyway, so a slow engine is not abandoned.
+    """
+    url = f"http://localhost:{port}/v1/models"
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return
+        try:
+            if requests.get(url, timeout=5).status_code == 200:
+                logger.info("Engine ready; adapter watcher starting.")
+                return
+        except requests.RequestException:
+            pass
+        time.sleep(2.0)
+    logger.warning("Engine not ready after %ss; starting watcher anyway.", timeout_seconds)

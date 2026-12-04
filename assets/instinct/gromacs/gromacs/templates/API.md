@@ -70,7 +70,8 @@ GPUs are detected by counting `/dev/dri/renderD*` when `/dev/kfd` exists; when `
 found and `ntmpi` is not set, if `ntmpi` exceeds the available GPUs, or if `AIM_ACCELERATOR_COUNT` exceeds the detected
 devices (when at least one is detected). The image ships both a thread-MPI build (`gmx`) and an OpenMPI build (`gmx_mpi`), built from the same commit. With `ntmpi` of 1 the AIM runs the thread-MPI `gmx` with `-ntmpi 1`. With more
 than one it runs `mpirun --bind-to none -np <ntmpi> gmx_mpi mdrun`, for example with `-e AIM_ACCELERATOR_COUNT=4`. Only single-GPU profiles ship: the multi-GPU path has not been run on this image, so
-treat it as untested.
+treat it as untested. On a host with several GPUs, set `-e AIM_ACCELERATOR_COUNT=1` (or `ntmpi` to 1) for a single-GPU run; without it the AIM uses the
+number of GPUs it detects.
 
 #### CPU FFT and licence build
 
@@ -144,7 +145,7 @@ The cause of a failure is in `gromacs.log` (the last 30 lines of mdrun output ar
 
 Resume is supported at checkpoint granularity. Start the container again with the **same `$AIM_OUTPUT_PATH`** (and the
 same settings). mdrun runs in `$AIM_OUTPUT_PATH/.work` with `-deffnm md`. When `.work/md.cpt` exists, the runner passes it to mdrun
-with `-cpi`, so the run continues from that checkpoint. The runner passes `-cpi` explicitly because without it `mdrun -deffnm md` starts a new run from step 0 even when `md.cpt` exists (tested with GROMACS 2026.4 on CPU after SIGTERM and SIGKILL, thread-MPI binary only). Resume also needs `md.log` and `md.edr` from the earlier run to still be present in `.work`, and `-nsteps` counts total steps from step 0, so a resumed run does the remaining steps.
+with `-cpi`, so the run continues from that checkpoint. The runner passes `-cpi` explicitly because without it `mdrun -deffnm md` starts a new run from step 0 even when `md.cpt` exists (tested with GROMACS 2026.4 on CPU after SIGTERM and SIGKILL, thread-MPI binary only). Resume also needs `md.log` and `md.edr` from the earlier run to still be present in `.work`.
 
 * GROMACS writes a checkpoint every 15 minutes by default, so a hard kill loses at most that much.
 * Without a surviving `.work` directory the run starts from step 0.
@@ -157,6 +158,10 @@ with `-cpi`, so the run continues from that checkpoint. The runner passes `-cpi`
   publishes its own complete set. `gromacs.log` and files that are not `md.*` are never removed. For a new run that
   must keep earlier results, use a fresh directory.
 * There is no wall-clock limit; bound a run with `nsteps`.
+* A positive `nsteps` counts the steps to run from where a run starts, so a run that continues from a checkpoint does
+  `nsteps` further steps instead of stopping at step `nsteps`. For example, a run stopped at step 304600 and started
+  again with `nsteps` 3000000 ends at step 3304600. To finish at the original step, lower `nsteps` by the steps
+  already done.
 
 ### 4.8 Interruption
 

@@ -6,8 +6,10 @@
 BentoML service for Spleen DeepEdit interactive 3D segmentation.
 
 Canonical AIM API endpoints:
+  GET  /health         — health, forwarded to /healthz
   GET  /healthz        — BentoML built-in healthcheck probe
-  POST /v1/models      — list available models
+  GET  /v1/models      — list available models
+  POST /v1/models      — the same list, kept for existing callers
   POST /v1/inference   — synchronous inference
 
 DeepEdit-specific request shape
@@ -42,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 import bentoml
+import httpx
 from bentoml.exceptions import InvalidArgument
 from config import (
     CHANNEL_DEF,
@@ -71,7 +74,12 @@ from pipeline import (
     expected_output_path,
     load_checkpoint,
 )
+from pydantic import BaseModel
 from schemas import InferenceResponse, PredictResponse
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 # ---------------------------------------------------------------------------
 # Path containment helper
@@ -108,10 +116,95 @@ def _validate_path_within(path: Path, base: Path, label: str, must_exist: bool =
     return resolved
 
 
+class BentoArgs(BaseModel):
+    """Template arguments AIM forwards via ``bentoml serve --arg``.
+
+    ``aim-runtime`` forwards the resolved ``AIM_PORT`` as ``--arg port=…``.
+    ``--arg`` is generic template data that BentoML does not act on by itself,
+    hence the ``http={"port": …}`` below.
+
+    Deliberately no default: a bare ``bentoml serve`` is not a supported entry
+    point, and a second default here could silently drift from ``AIM_PORT``.
+    """
+
+    port: int
+
+
+args = bentoml.use_arguments(BentoArgs)
+
+
+#: Port this service binds (the forwarded ``--arg port``); the /health handler
+#: calls BentoML's own /healthz on it.
+PORT = args.port
+
+MODEL_ID = os.environ.get(
+    f"{ENV_PREFIX}_MODEL_ID",
+    f"monai/{BUNDLE_NAME}",
+)
+
+_HEALTH_TIMEOUT_S = 5.0
+
+
+def _models_payload() -> dict[str, Any]:
+    """Body of ``/v1/models``, shared by the GET route and the POST one kept for existing callers."""
+    return {
+        "data": [
+            {
+                "id": MODEL_ID,
+                "object": "model",
+                "owned_by": "MONAI",
+                "channel_def": CHANNEL_DEF,
+                "interactive": {
+                    "label_names": LABEL_NAMES,
+                    "foreground_label": "spleen",
+                    "background_label": "background",
+                    "click_coord_frame": "original_image_voxel_ijk",
+                },
+            }
+        ],
+        "object": "list",
+    }
+
+
+async def health(_request: Request) -> JSONResponse:
+    """``GET /health``: forward to BentoML's ``/healthz`` on this service's own port.
+
+    Returns the upstream status code, or 503 if the upstream cannot be reached.
+    """
+    try:
+        # trust_env=False: an HTTP_PROXY in the environment must not capture this loopback call.
+        async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S, trust_env=False) as client:
+            upstream = await client.get(f"http://127.0.0.1:{PORT}/healthz")
+    except httpx.HTTPError:
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return JSONResponse(
+        {"status": "ok" if upstream.is_success else "unavailable"},
+        status_code=upstream.status_code,
+    )
+
+
+async def list_models(_request: Request) -> JSONResponse:
+    """``GET /v1/models``: the same body as ``POST /v1/models``."""
+    return JSONResponse(_models_payload())
+
+
+# Every @bentoml.api route is POST-only, so the GET routes live in a Starlette
+# app mounted at "/". BentoML's own routes (/healthz, /livez, /readyz, /metrics)
+# and the POST routes below still take precedence over it.
+canonical_app = Starlette(
+    routes=[
+        Route("/health", health, methods=["GET"]),
+        Route("/v1/models", list_models, methods=["GET"]),
+    ]
+)
+
+
 @bentoml.service(
     name="spleen-deepedit-inference",
     traffic={"timeout": SERVICE_TIMEOUT_SECONDS},
+    http={"port": args.port},
 )
+@bentoml.asgi_app(canonical_app, path="/")
 class SpleenDeepeditService:
 
     def __init__(self) -> None:
@@ -131,11 +224,6 @@ class SpleenDeepeditService:
         self.weights_dir = cache_root / BUNDLE_NAME
         ckpt_path = self.weights_dir / "models" / "model.pt"
         ensure_checkpoint(self.weights_dir, ckpt_path)
-
-        self.model_id = os.environ.get(
-            f"{ENV_PREFIX}_MODEL_ID",
-            f"monai/{BUNDLE_NAME}",
-        )
 
         # Allowed base directories for caller-supplied paths.
         # Configurable via env vars so integration tests and non-standard
@@ -193,23 +281,23 @@ class SpleenDeepeditService:
         coerce to ``list[list[int]]``.
 
         Returns ``[]`` when ``clicks`` is ``None``/missing/empty — the
-        "automatic mode" path. Raises ``ValueError`` with a clear message
-        when a malformed click slips through.
+        "automatic mode" path. Raises ``InvalidArgument`` (HTTP 400) with a
+        clear message when a malformed click slips through.
         """
         if clicks is None or clicks == []:
             return []
         if not isinstance(clicks, list):
-            raise ValueError(
+            raise InvalidArgument(
                 f"input.{label}_clicks must be a list of [i,j,k] triplets, " f"got {type(clicks).__name__}"
             )
         coerced: list[list[int]] = []
         for idx, pt in enumerate(clicks):
             if not isinstance(pt, (list, tuple)) or len(pt) != 3:
-                raise ValueError(f"input.{label}_clicks[{idx}] must be [i,j,k]; got {pt!r}")
+                raise InvalidArgument(f"input.{label}_clicks[{idx}] must be [i,j,k]; got {pt!r}")
             try:
                 coerced.append([int(pt[0]), int(pt[1]), int(pt[2])])
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"input.{label}_clicks[{idx}] coords must be integers: {exc}") from None
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise InvalidArgument(f"input.{label}_clicks[{idx}] coords must be integers: {exc}") from None
         return coerced
 
     # ------------------------------------------------------------------
@@ -315,9 +403,13 @@ class SpleenDeepeditService:
         input_data: dict = input or {}
         image_path = input_data.get("image_path")
         if not image_path:
-            raise ValueError("input.image_path is required.")
+            raise InvalidArgument("input.image_path is required.")
+        if not isinstance(image_path, str):
+            raise InvalidArgument("input.image_path must be a string.")
 
         output_dir = input_data.get("output_dir")
+        if output_dir is not None and not isinstance(output_dir, str):
+            raise InvalidArgument("input.output_dir must be a string.")
 
         fg_clicks = self._coerce_clicks(
             input_data.get("foreground_clicks"),
@@ -336,7 +428,7 @@ class SpleenDeepeditService:
         )
 
         return InferenceResponse(
-            model=model or self.model_id,
+            model=model or MODEL_ID,
             output={"output_path": pred.output_path},
             metadata={
                 "device": pred.device,
@@ -353,21 +445,5 @@ class SpleenDeepeditService:
 
     @bentoml.api(route="/v1/models")
     def v1_models(self) -> dict[str, Any]:
-        """POST /v1/models — list available models."""
-        return {
-            "data": [
-                {
-                    "id": self.model_id,
-                    "object": "model",
-                    "owned_by": "MONAI",
-                    "channel_def": CHANNEL_DEF,
-                    "interactive": {
-                        "label_names": LABEL_NAMES,
-                        "foreground_label": "spleen",
-                        "background_label": "background",
-                        "click_coord_frame": "original_image_voxel_ijk",
-                    },
-                }
-            ],
-            "object": "list",
-        }
+        """POST /v1/models: kept for existing callers; ``GET /v1/models`` returns the same body."""
+        return _models_payload()

@@ -29,7 +29,9 @@ def test_pip_install_uses_constraints_with_exact_pins() -> None:
         ln for ln in (IMAGE_DIR / "requirements.txt").read_text().splitlines() if ln.strip() and not ln.startswith("#")
     ]
     assert pins and all(re.match(r"^[A-Za-z0-9_.\-\[\]]+==[^=<>~!\s]+", p) for p in pins)
-    assert not any(re.match(r"(torch|torchvision|triton|nvidia-)", p, re.I) for p in pins)
+    # The ROCm wheels of the base image must be kept: no pin of torch, torchvision, torchaudio, triton or an
+    # nvidia-* package (packages that only start with "torch", such as torchmetrics, are fine).
+    assert not any(re.match(r"((torch|torchvision|torchaudio|triton)==|nvidia-)", p, re.I) for p in pins)
 
 
 def test_dockerfile_does_not_fetch_the_prior() -> None:

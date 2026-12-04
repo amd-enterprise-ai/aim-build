@@ -1,0 +1,62 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "Microsoft MatterSim — machine-learned interatomic potential for materials"
+      model:
+        canonicalName: "microsoft/mattersim"
+        publisher: "Microsoft Research AI for Science"
+        source: "https://github.com/microsoft/mattersim"
+        tags:
+          - "materials-science"
+          - "interatomic-potential"
+          - "crystal-structure"
+          - "structure-relaxation"
+          - "graph-neural-network"
+          - "pytorch"
+        variants:
+          - "microsoft/mattersim"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves MatterSim v1.0.0 with both checkpoints, 1M and 5M, on PyTorch
+          for ROCm, in fp32. The checkpoints (about 110 MB together) are not in
+          the image; they are downloaded from the MatterSim GitHub repository,
+          pinned by commit and checked by SHA-256, into the model cache at
+          startup. POST /v1/inference takes periodic structures as CIF, POSCAR
+          or atoms and cell arrays, and returns each structure's energy, forces
+          and stress, or relaxes the structures first, with or without the
+          cell, using MatterSim's batch relaxer. aim-runtime evaluate compares
+          energies, stresses, forces and relaxed volumes of both checkpoints
+          with fp32 CPU reference values. The MI300X profile is of type
+          optimized and overrides no environment variable.
+      description:
+        full: >
+          MatterSim is a deep-learning model for general materials design tasks
+          from Microsoft Research AI for Science. It supports efficient atomistic
+          simulations at first-principles level and accurate prediction of broad
+          material properties across the periodic table, spanning temperatures
+          from 0 to 5000 K and pressures up to 1000 GPa. Out of the box it serves
+          as a machine-learning force field: given an atomic structure, it
+          predicts the energy, forces and stress, which drive structure
+          relaxation, molecular dynamics and finite-difference phonons. The
+          released checkpoints use the M3GNet graph neural network architecture:
+          MatterSim-v1.0.0-1M (880K parameters, trained on 3M structures) is the
+          faster one, and MatterSim-v1.0.0-5M (4.5M parameters, trained on 6M
+          structures) the more accurate one. This image serves energies, forces,
+          stresses and relaxations. Yang, H. et al. (2024), MatterSim: A Deep
+          Learning Atomistic Model Across Elements, Temperatures and Pressures,
+          arXiv:2405.04967.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "Microsoft MatterSim: energies, forces, stresses and relaxations of crystal structures, served over HTTP."
+      documentation: "https://microsoft.github.io/mattersim/"
+      source: "https://github.com/microsoft/mattersim"

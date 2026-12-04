@@ -1,0 +1,20 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+aim_id: nvidia/stormcast
+model_id: nvidia/stormcast
+metadata:
+  accelerator_count: 1
+  accelerator_model: MI300X
+  accelerator_type: gpu
+  engine: bentoml
+  job_type: service
+  metric: latency
+  precision: fp32
+  primary: true
+  type: optimized
+env_vars:
+  STORMCAST_AUTOCAST: '0'
+  STORMCAST_SAMPLER_STEPS: '18'
+engine_args: {}

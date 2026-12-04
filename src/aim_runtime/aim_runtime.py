@@ -31,7 +31,6 @@ from .cpu_detector import EpycDetector
 from .engine_config import load_engine_config
 from .engines import build_engine
 from .gpu_detector import get_gfx_arch
-from .model_cache_resolver import ModelCacheResolver
 from .model_storage import StorageBackendRegistry
 from .object_model import AcceleratorType
 from .profile_selector import ProfileSelector
@@ -360,10 +359,8 @@ class AIMRuntime:
         if not model_id:
             raise ValueError("Model not specified in profile or configuration")
 
-        if profile.download_filter is not None and not ModelCacheResolver(
-            self.config.cache_path
-        ).check_local_dir_exists(model_id, profile.download_filter):
-            logger.info("Downloading model with profile download filter...")
+        if profile.download_filter is not None:
+            logger.info("Ensuring model files matching the profile download filter are available...")
             downloaded_path = self.storage_registry.download(
                 self.normalize_model_source(model_id),
                 self.config.cache_path,
@@ -411,14 +408,9 @@ class AIMRuntime:
         watcher = None
         needs_adapter_watcher = self.engine.needs_adapter_watcher(profile)
         if needs_adapter_watcher:
-            from .engines.adapter_watcher import AdapterWatcher
+            from .engines.adapter_watcher import build_adapter_watcher
 
-            watcher = AdapterWatcher(
-                source=self.config.adapter_source,
-                max_rank=self.config.adapter_max_rank,
-                base_url=f"http://localhost:{self.config.port}",
-                refresh_interval=self.config.adapter_refresh_interval,
-            )
+            watcher = build_adapter_watcher(self.config)
 
         if needs_adapter_watcher and not self.config.serve_supervisor:
             logger.warning("AIM_SERVE_SUPERVISOR=false is ignored because dynamic adapters require supervision")
@@ -450,23 +442,9 @@ class AIMRuntime:
 
     def _wait_for_engine_ready(self, proc, timeout_seconds: int = 600) -> None:
         """Block until the dynamic adapter engine is ready or the probe expires."""
-        import time
+        from .engines.adapter_watcher import wait_for_engine_ready
 
-        import requests
-
-        url = f"http://localhost:{self.config.port}/v1/models"
-        deadline = time.time() + timeout_seconds
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                return
-            try:
-                if requests.get(url, timeout=5).status_code == 200:
-                    logger.info("Engine ready; adapter watcher starting.")
-                    return
-            except requests.RequestException:
-                pass
-            time.sleep(2.0)
-        logger.warning("Engine not ready after %ss; starting watcher anyway.", timeout_seconds)
+        wait_for_engine_ready(proc, self.config.port, timeout_seconds)
 
     def dry_run(self) -> List[Dict[str, Any]]:
         """

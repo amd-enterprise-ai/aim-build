@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: MIT
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 
 from aim_common.compat import StrEnum
 from aim_common.enums import ParseableStrEnum
@@ -51,6 +52,38 @@ class JobType(StrEnum):
     SERVICE = "service"  # inference server (the default)
 
 
+class Modality(StrEnum):
+    """What a served profile answers: ``generate``, or the pooling task its features declare.
+
+    Every value other than ``generate`` is a pooling-task token of
+    :class:`FeatureToken`; a profile declares at most one.
+    """
+
+    GENERATE = "generate"
+    EMBED = "embed"
+    CLASSIFY = "classify"
+    RERANK = "rerank"
+    TOKEN_CLASSIFY = "token-classify"
+
+    @property
+    def is_pooling(self) -> bool:
+        return self is not Modality.GENERATE
+
+    @classmethod
+    def from_features(cls, features: Iterable[str]) -> "Modality":
+        """The pooling task among ``features``, or ``generate`` when they declare none."""
+        for token in features:
+            canonical = normalize_feature_token(str(token))
+            if canonical in POOLING_FEATURE_TOKENS:
+                return cls(canonical)
+        return cls.GENERATE
+
+    @classmethod
+    def from_profile(cls, profile: "ProfileData | None") -> "Modality":
+        """The modality of a parsed profile, ``generate`` when there is none."""
+        return cls.GENERATE if profile is None else profile.metadata.modality
+
+
 class Metric(StrEnum):
     """Supported metric types."""
 
@@ -68,18 +101,71 @@ class ProfileType(StrEnum):
     PREVIEW = "preview"
 
 
-class AdapterToken(StrEnum):
-    """Per-profile LoRA adapter capability tokens.
+class FeatureToken(StrEnum):
+    """Per-profile capability/feature tokens declared in ``metadata.features``.
 
-    A profile may declare at most one of these in ``metadata.features``:
+    ``features`` is a published cross-repo interface: aim-engine round-trips
+    the list as opaque strings, so new tokens need no aim-engine change. aim-build is the only validator of this field; unknown tokens are
+    warned about, not rejected.
+
+    Adapter tokens — at most one may be declared, they are mutually
+    exclusive:
 
     ADAPTERS — full LoRA support (static + dynamic add/remove/reload).
     ADAPTERS_SCALE_ONLY — LoRA with limited dynamic support (static +
         scale-toggle only, no runtime add/remove), e.g. llama.cpp.
+
+    Validation-gating tokens — each turns on the matching capability check in
+    the validation harness and CI, and can select accuracy-eval task sets:
+
+    REASONING — model emits reasoning / chain-of-thought output.
+    TOOL_CALLING — model performs tool / function calling.
+    STRUCTURED_OUTPUTS — model honours constrained decoding / structured output.
+
+    Pooling-task tokens — at most one may be declared. The profile serves that
+    task instead of text generation, which selects its endpoint check, warmup
+    request and benchmark client:
+
+    EMBED — sentence embeddings (``/v1/embeddings``).
+    CLASSIFY — sequence classification (``/classify``).
+    RERANK — cross-encoder scoring of query/document pairs (``/v1/rerank``).
+    TOKEN_CLASSIFY — per-token classification (``/pooling``).
     """
 
     ADAPTERS = "adapters"
     ADAPTERS_SCALE_ONLY = "adapters-scale-only"
+    REASONING = "reasoning"
+    TOOL_CALLING = "tool-calling"
+    STRUCTURED_OUTPUTS = "structured-outputs"
+    EMBED = "embed"
+    CLASSIFY = "classify"
+    RERANK = "rerank"
+    TOKEN_CLASSIFY = "token-classify"
+
+
+# The mutually-exclusive adapter tokens (at most one per profile). Every other
+# feature token is a free addition.
+ADAPTER_FEATURE_TOKENS = frozenset({FeatureToken.ADAPTERS, FeatureToken.ADAPTERS_SCALE_ONLY})
+
+# The tokens that each gate a family of validation checks.
+VALIDATION_FEATURE_TOKENS = frozenset(
+    {FeatureToken.REASONING, FeatureToken.TOOL_CALLING, FeatureToken.STRUCTURED_OUTPUTS}
+)
+
+# The mutually-exclusive pooling-task tokens (at most one per profile).
+POOLING_FEATURE_TOKENS = frozenset(
+    {FeatureToken.EMBED, FeatureToken.CLASSIFY, FeatureToken.RERANK, FeatureToken.TOKEN_CLASSIFY}
+)
+
+
+def normalize_feature_token(token: str) -> str:
+    """Canonicalize a feature token: strip, lowercase, and ``_`` -> ``-``.
+
+    Lets ``metadata.features`` and lookups tolerate the snake_case spellings
+    (e.g. ``tool_calling``) used by the retired ``capabilities`` block and by
+    ``--config`` overrides.
+    """
+    return token.strip().lower().replace("_", "-")
 
 
 class AcceleratorType(StrEnum):
@@ -314,18 +400,18 @@ GPUModel = AcceleratorModel
 CPUModel = AcceleratorModel
 
 
-class ProfileCapabilities(BaseModel):
-    """Per-profile capability flags used to gate validation behavior.
-
-    All capabilities default to ``False`` so omitting the block (or individual
-    fields) in YAML keeps the corresponding validations skipped/strict.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    tool_calling: bool = False
-    structured_outputs: bool = False
-    reasoning: bool = False
+# Legacy ``metadata.capabilities`` boolean flags mapped onto their feature
+# tokens. The block flagged the same things ``features`` does and is retired;
+# the shim in ProfileMetadata translates a lingering block for one release
+# before it is dropped.
+_CAPABILITY_TO_FEATURE = {
+    "tool_calling": FeatureToken.TOOL_CALLING,
+    "structured_outputs": FeatureToken.STRUCTURED_OUTPUTS,
+    "reasoning": FeatureToken.REASONING,
+}
+# Parses legacy flags with the same rules as the retired ``bool`` fields, so
+# ``"false"`` and ``"0"`` stay disabled rather than being truthy strings.
+_CAPABILITY_FLAG = TypeAdapter(bool)
 
 
 DEPRECATED_PROFILE_METADATA_FIELDS = {
@@ -349,8 +435,7 @@ class ProfileMetadata(BaseModel):
     accelerator_count: int = Field(ge=1)
     metric: Metric
     type: ProfileType
-    capabilities: ProfileCapabilities = Field(default_factory=ProfileCapabilities)
-    features: List[AdapterToken] = Field(default_factory=list)
+    features: List[str] = Field(default_factory=list)
     primary: Optional[bool] = None
     # e.g. "inductor-diff" — when set, appended to accelerator_label so the label
     # still matches the variant-suffixed profile filename stem.
@@ -360,35 +445,63 @@ class ProfileMetadata(BaseModel):
     # Defaults to "service" so existing profiles that
     # omit the field keep working; "long_running" marks an HPC job container.
     job_type: JobType = JobType.SERVICE
+    # Minimum host RAM (GiB) for the whole deployment, excluding /dev/shm. Not part of
+    # the profile's identity, so it is left out of __hash__.
+    min_host_memory_gi: Optional[int] = Field(default=None, ge=1)
 
     @model_validator(mode="before")
     @classmethod
     def _accept_and_warn_about_extra_fields(cls, data: Any, info: ValidationInfo) -> Any:
-        """Accept unsupported metadata fields temporarily and warn about their future removal."""
+        """Migrate capabilities, then accept and warn about other extra fields."""
         if not isinstance(data, dict):
             return data
 
-        extra_fields = sorted(set(data) - set(cls.model_fields))
-        if not extra_fields:
-            return data
-
         normalized = dict(data)
+        source = info.context.get("source") if isinstance(info.context, dict) else None
+        location = f" in {source}" if source else ""
+
+        if "capabilities" in normalized:
+            capabilities = normalized.pop("capabilities") or {}
+            enabled = (
+                [
+                    (flag, token)
+                    for flag, token in _CAPABILITY_TO_FEATURE.items()
+                    if _CAPABILITY_FLAG.validate_python(capabilities.get(flag, False))
+                ]
+                if isinstance(capabilities, dict)
+                else []
+            )
+            if enabled:
+                logger.warning(
+                    "metadata.capabilities%s is deprecated; declare these metadata.features "
+                    "tokens instead (%s). Support will be removed in the next release.",
+                    location,
+                    ", ".join(f"{flag} -> {token.value}" for flag, token in enabled),
+                )
+            features = list(normalized.get("features") or [])
+            for _, token in enabled:
+                if token.value not in features:
+                    features.append(token.value)
+            normalized["features"] = features
+
+        extra_fields = sorted(set(normalized) - set(cls.model_fields))
+        if not extra_fields:
+            return normalized
+
         details = []
         for field in extra_fields:
             replacement = DEPRECATED_PROFILE_METADATA_FIELDS.get(field)
             if replacement:
-                normalized.setdefault(replacement, data[field])
+                normalized.setdefault(replacement, normalized[field])
                 details.append(f"'{field}' (use '{replacement}')")
             elif field in RETIRED_PROFILE_METADATA_FIELDS:
                 details.append(f"'{field}' (retired and ignored)")
             else:
                 details.append(f"'{field}' (unsupported)")
 
-        if not DEPRECATED_PROFILE_METADATA_FIELDS.keys().isdisjoint(data):
+        if not DEPRECATED_PROFILE_METADATA_FIELDS.keys().isdisjoint(normalized):
             normalized.setdefault("accelerator_type", AcceleratorType.GPU.value)
 
-        source = info.context.get("source") if isinstance(info.context, dict) else None
-        location = f" in {source}" if source else ""
         logger.warning(
             f"Profile metadata{location} contains unsupported or deprecated field(s): {', '.join(details)}. "
             "They are accepted for backwards compatibility, but profiles containing them will stop working "
@@ -398,20 +511,40 @@ class ProfileMetadata(BaseModel):
 
     @field_validator("features", mode="after")
     @classmethod
-    def _validate_features(cls, v: List[AdapterToken]) -> List[AdapterToken]:
-        """Enforce the adapter-token contract.
+    def _validate_features(cls, v: List[str]) -> List[str]:
+        """Normalize tokens and enforce the adapter-token contract.
 
-        At most one adapter token may be declared — ``adapters`` and
-        ``adapters-scale-only`` are mutually exclusive.
+        Tokens are canonicalized (strip/lowercase/``_``->``-``) and de-duplicated
+        while preserving order. Tokens outside :class:`FeatureToken` are warned
+        about but kept — aim-build is the only validator of this cross-repo
+        field, so a typo should be visible without failing a whole image.
+        At most one adapter token may be declared (``adapters`` and
+        ``adapters-scale-only`` are mutually exclusive).
         """
-        adapter_token_values = frozenset({AdapterToken.ADAPTERS, AdapterToken.ADAPTERS_SCALE_ONLY})
-        declared_adapter_tokens = [token for token in v if token in adapter_token_values]
+        known = {token.value for token in FeatureToken}
+        normalized: List[str] = []
+        for token in v:
+            canonical = normalize_feature_token(token)
+            if canonical not in known:
+                logger.warning(
+                    "metadata.features contains unknown token %r; known tokens are %s.",
+                    token,
+                    ", ".join(sorted(known)),
+                )
+            if canonical not in normalized:
+                normalized.append(canonical)
+
+        declared_adapter_tokens = [token for token in normalized if token in ADAPTER_FEATURE_TOKENS]
         if len(declared_adapter_tokens) > 1:
             raise ValueError(
-                "features may declare at most one adapter token; "
-                f"{[t.value for t in declared_adapter_tokens]} are mutually exclusive."
+                "features may declare at most one adapter token; " f"{declared_adapter_tokens} are mutually exclusive."
             )
-        return v
+        declared_pooling_tokens = [token for token in normalized if token in POOLING_FEATURE_TOKENS]
+        if len(declared_pooling_tokens) > 1:
+            raise ValueError(
+                "features may declare at most one pooling task; " f"{declared_pooling_tokens} are mutually exclusive."
+            )
+        return normalized
 
     @field_validator("engine", "precision", "metric", "type", "accelerator_type", mode="before")
     @classmethod
@@ -458,23 +591,34 @@ class ProfileMetadata(BaseModel):
                 self.accelerator_count,
                 self.metric,
                 self.type,
-                self.capabilities.tool_calling,
-                self.capabilities.structured_outputs,
-                self.capabilities.reasoning,
                 tuple(self.features),
                 self.variant,
             )
         )
 
     @property
-    def adapter_token(self) -> Optional[AdapterToken]:
+    def modality(self) -> Modality:
+        """What the profile serves: its pooling-task feature, or ``generate``."""
+        return Modality.from_features(self.features)
+
+    def has_feature(self, token: str) -> bool:
+        """Return whether ``token`` is declared in ``metadata.features``.
+
+        Normalizes both sides so snake_case spellings (e.g. ``tool_calling``)
+        match their kebab-case tokens (``tool-calling``).
+        """
+        canonical = normalize_feature_token(token)
+        return any(normalize_feature_token(f) == canonical for f in self.features)
+
+    @property
+    def adapter_token(self) -> Optional[FeatureToken]:
         """Return the declared adapter token, or None if the profile has none.
 
         At most one adapter token can be present (enforced by the validator).
         """
         for token in self.features:
-            if token in (AdapterToken.ADAPTERS, AdapterToken.ADAPTERS_SCALE_ONLY):
-                return token
+            if token in ADAPTER_FEATURE_TOKENS:
+                return FeatureToken(token)
         return None
 
     @property
@@ -503,12 +647,8 @@ class ProfileMetadata(BaseModel):
     def to_dict(self) -> Dict[str, Any]:
         """Convert the profile metadata to a dictionary for serialization."""
         output = self.model_dump(mode="json", exclude_none=True)
-        # Omit the capabilities block when no capability is enabled to keep YAML
-        # round-trips minimal for legacy profiles.
-        capabilities = output.get("capabilities")
-        if isinstance(capabilities, dict) and not any(capabilities.values()):
-            output.pop("capabilities", None)
-        # Omit empty features for the same reason (exclude_none does not drop []).
+        # Omit empty features to keep YAML round-trips minimal (exclude_none does
+        # not drop []).
         if not output.get("features"):
             output.pop("features", None)
         # The default job_type ("service") is implied; keep legacy round-trips minimal.
@@ -520,6 +660,31 @@ class ProfileMetadata(BaseModel):
     def from_dict(cls, data: Dict[str, Any], source: Optional[str] = None) -> "ProfileMetadata":
         """Create a ProfileMetadata instance from a dictionary."""
         return cls.model_validate(data, context={"source": source})
+
+
+def modality_errors(metadata: ProfileMetadata, engine_args: Dict[str, Any]) -> List[str]:
+    """Return why the profile's pooling-task feature disagrees with the rest of the profile, if it does.
+
+    Checked by the ``check-profile-names`` hook and the harness ``profile_schema``
+    check, not on load: a profile rendered elsewhere must still serve.
+    """
+    modality = metadata.modality
+    errors = []
+    if metadata.engine == Engine.VLLM:
+        pooling_runner = engine_args.get("runner") == "pooling"
+        if pooling_runner and not modality.is_pooling:
+            pooling = ", ".join(sorted(token.value for token in POOLING_FEATURE_TOKENS))
+            errors.append(f"engine_args sets 'runner: pooling', so metadata.features must declare one of: {pooling}")
+        if modality.is_pooling and not pooling_runner:
+            errors.append(f"the '{modality.value}' feature needs 'runner: pooling' in engine_args")
+    if modality.is_pooling:
+        declared = sorted(token.value for token in VALIDATION_FEATURE_TOKENS if metadata.has_feature(token))
+        if declared:
+            errors.append(
+                f"the {', '.join(declared)} feature tokens apply to generation only; "
+                f"this '{modality.value}' profile cannot declare them"
+            )
+    return errors
 
 
 class ProfileData(BaseModel):

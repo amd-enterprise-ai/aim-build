@@ -1,0 +1,25 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Base image for ORBIT-2: the AIM runtime and the ORBIT-2 harness on top of the
+# engine image at assets/instinct/engine/orbit2/. Published as
+# aim-instinct-orbit2-base.
+#
+# base_image is the engine image this builds FROM, at its release tag.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: silogenai
+  base_repository: aim-instinct-engine-orbit2
+  base_tag: "2026.26.0"
+specialized: true
+
+dockerfile: assets/instinct/base/orbit2/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  deployment: docs/templates/DEPLOYMENT.bentoml.md
+# The base serves nothing until the ornl/orbit2 model image adds its profiles,
+# so it is not rendered as a standalone AIM document.
+docs:
+  standalone: false

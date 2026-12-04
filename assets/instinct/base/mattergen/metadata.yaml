@@ -1,0 +1,35 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Describes the base image itself, not any one checkpoint.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "AIM base for Microsoft's MatterGen crystal-structure generator served over HTTP via BentoML on Instinct."
+      documentation: "https://github.com/amd-enterprise-ai/aim-build"
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — Microsoft MatterGen crystal-structure generation (BentoML)"
+      release:
+        notes: >
+          First release. Adds the AIM runtime and the MatterGen harness to the
+          MatterGen engine image, which samples crystal structures with any of
+          the nine MatterGen checkpoints, unconditionally or conditioned on
+          properties, on PyTorch for ROCm through the BentoML service.
+          aim-runtime validate runs 9 checks, including seed, conditioning and
+          bad-input checks; benchmark times unconditional generation requests;
+          evaluate scores the structural validity and formula uniqueness of
+          unconditional samples, and how closely chemical-system and
+          space-group samples follow their target.
+      description:
+        full: >
+          Adds the AIM runtime and the MatterGen harness to the MatterGen engine
+          image. The harness drives validate, benchmark and evaluate against the
+          running BentoML service over HTTP. A model image on top supplies only
+          profiles and config.

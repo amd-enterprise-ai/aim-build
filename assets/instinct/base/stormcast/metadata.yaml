@@ -1,0 +1,25 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: ""
+      licenses: "MIT"
+      description: "AIM base for the StormCast weather AIM, served over HTTP via BentoML on Instinct."
+      documentation: ""
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — StormCast (BentoML)"
+      release:
+        notes: ""
+      description:
+        full: >
+          Adds the AIM runtime and the StormCast ModelHarness on top of the
+          StormCast engine image. The harness drives validate, benchmark, and
+          evaluate against the running BentoML service. A model image on top
+          supplies only profiles, env vars, and config.

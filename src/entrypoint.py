@@ -17,6 +17,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -342,6 +343,11 @@ def _wait_for_harness_readiness(
             return round(time.monotonic() - start, 3)
 
 
+# Stop events for adapter watchers started next to a background engine.
+# Keyed by pid because the process, not ``serve``, is what ``_stop_server`` signals.
+_ADAPTER_WATCHERS: dict[int, tuple[threading.Event, threading.Thread]] = {}
+
+
 def _start_server_in_background(config: AIMConfig) -> subprocess.Popen:
     runtime = AIMRuntime(config)
     logger.info("Selecting profile for the model server...")
@@ -353,7 +359,41 @@ def _start_server_in_background(config: AIMConfig) -> subprocess.Popen:
     env.update({key: str(value) for key, value in env_vars.items()})
 
     logger.info(f"Starting model server: {shlex.join(command_list)}")
-    return subprocess.Popen(command_list, env=env)
+    process = subprocess.Popen(command_list, env=env)
+    if runtime.engine.needs_adapter_watcher(profile):
+        _start_adapter_watcher(process, config)
+    return process
+
+
+def _start_adapter_watcher(process: subprocess.Popen, config: AIMConfig) -> None:
+    """Poll the adapter source from this process while ``process`` is the engine.
+
+    Dynamic mode loads adapters that appear after startup. The watcher does that
+    over HTTP, so it does not have to be the engine's parent.
+    """
+    from aim_runtime.engines.adapter_watcher import build_adapter_watcher, wait_for_engine_ready
+
+    watcher = build_adapter_watcher(config)
+    stop = threading.Event()
+
+    def run() -> None:
+        wait_for_engine_ready(process, config.port)
+        watcher.run_forever(lambda: stop.is_set() or process.poll() is not None)
+
+    thread = threading.Thread(target=run, name="aim-adapter-watcher", daemon=True)
+    thread.start()
+    _ADAPTER_WATCHERS[process.pid] = (stop, thread)
+
+
+def _stop_adapter_watcher(process: subprocess.Popen | None) -> None:
+    if process is None:
+        return
+    found = _ADAPTER_WATCHERS.pop(process.pid, None)
+    if found is None:
+        return
+    stop, thread = found
+    stop.set()
+    thread.join(timeout=1)
 
 
 def _stop_server(server_process) -> None:
@@ -365,6 +405,7 @@ def _stop_server(server_process) -> None:
     """
     if not server_process:
         return
+    _stop_adapter_watcher(server_process)
     if (returncode := server_process.poll()) is not None:
         logger.error("Model server had already exited with code %s", returncode)
         return
@@ -600,15 +641,23 @@ def validate(profile, service_url, scope, config_file, startup_timeout, timeout,
 
     With ``--service-url`` the checks run against that service. Without it, the
     CLI starts the model server for the profile being validated, runs the checks
-    once it serves a model, and shuts it down again. ``--startup-timeout`` is
-    the readiness budget for the service to come up. ``--timeout`` controls the
+    once it serves a model, and shuts it down again. A profile that declares an
+    adapter feature starts with ``AIM_ADAPTER_MODE``, ``AIM_ADAPTER_SOURCE`` and
+    ``AIM_ADAPTER_REFRESH_INTERVAL`` removed, so the baseline stays unadapted,
+    then restarts that server with null adapters, once for static mode and, for
+    full ``adapters``, once for dynamic mode.
+    ``--startup-timeout`` is the readiness budget for the first start. A restart
+    waits up to 120 seconds for the port to close and for allocated VRAM to come
+    within 256 MB of the reading taken before that first start, then uses at most
+    900 seconds of that budget. ``--timeout`` controls the
     per-request timeout of each check; warmup keeps its own
     ``max_warmup_time`` budget (``--config``).
     """
     try:
         _configure_harness_logging()
 
-        from aim_runtime.harness import STARTUP_READY_TIME_SECONDS_KEY, CheckScope
+        from aim_runtime.harness import SERVER_CONTROL_KEY, STARTUP_READY_TIME_SECONDS_KEY, CheckScope
+        from aim_runtime.harness.server_control import OwnedServer
 
         # Resolving the profile first also pins AIM_PROFILE_ID, so a server the
         # CLI starts below runs the very profile being validated.
@@ -625,7 +674,22 @@ def validate(profile, service_url, scope, config_file, startup_timeout, timeout,
             # Only the offline checks need a live service; runtime-only
             # validation reads the profile and never touches the network.
             if CheckScope.OFFLINE in config.check_scopes:
-                config.service_url, server_process = stack.enter_context(_managed_service(service_url))
+                server_process = None
+                if service_url:
+                    config.service_url = service_url
+                else:
+                    server = stack.enter_context(
+                        OwnedServer(
+                            harness,
+                            startup_timeout,
+                            config.profile,
+                            start=_start_server_in_background,
+                            stop=_stop_server,
+                            wait_ready=_wait_for_harness_readiness,
+                        )
+                    )
+                    config.service_url, server_process = server.url, server.process
+                    config.extra[SERVER_CONTROL_KEY] = server
                 ready_time = _wait_for_harness_readiness(harness, config.service_url, startup_timeout, server_process)
                 # Inject the pre-measured startup time so the harness doesn't re-probe
                 # an already-live service and report ~0 for ready_time_seconds.
@@ -754,6 +818,7 @@ def list_checks(profile, output_format):
                             "result_type": c.result_type.value,
                             "scope": c.scope.value,
                             "description": c.description,
+                            "applies_to": None if c.applies_to is None else sorted(m.value for m in c.applies_to),
                         }
                         for c in checks
                     ],
@@ -762,11 +827,12 @@ def list_checks(profile, output_format):
             )
         else:
             width = max((len(c.name) for c in checks), default=4) + 2
-            header = f"{'Name':<{width}} {'Type':<14} {'Scope':<10} Description"
+            header = f"{'Name':<{width}} {'Type':<14} {'Scope':<10} {'Applies to':<16} Description"
             print(header)
             print("-" * len(header))
             for c in checks:
-                print(f"{c.name:<{width}} {c.result_type.value:<14} {c.scope.value:<10} {c.description}")
+                applies = "all" if c.applies_to is None else ",".join(sorted(m.value for m in c.applies_to))
+                print(f"{c.name:<{width}} {c.result_type.value:<14} {c.scope.value:<10} {applies:<16} {c.description}")
 
     except Exception:
         logger.exception("list-checks failed")
@@ -903,7 +969,10 @@ def _report_harness_result(result, output_format: str) -> None:
     else:
         print(result.summary)
         for check in result.checks:
-            mark = "SKIP" if check.skipped else ("PASS" if check.success else "FAIL")
+            if check.skipped:
+                mark = "UNVAL" if check.skip_reason == "not_declared" else "SKIP"
+            else:
+                mark = "PASS" if check.success else "FAIL"
             print(f"  [{mark}] {check.name}: {check.detail or check.value}")
             for warning in check.warnings:
                 print(f"         warning: {warning}")

@@ -1,0 +1,49 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+aim_id: zai-org/GLM-5.3-Flash
+model_id: zai-org/GLM-5.3-Flash
+metadata:
+  accelerator_count: 4
+  accelerator_model: MI350X
+  accelerator_type: gpu
+  capabilities:
+    reasoning: true
+    structured_outputs: true
+    tool_calling: true
+  engine: vllm
+  metric: latency
+  precision: fp8
+  primary: false
+  type: optimized
+engine_args:
+  async-scheduling: null
+  attention-backend: ROCM_AITER_MLA_SPARSE
+  distributed_executor_backend: mp
+  dtype: auto
+  enable-auto-tool-choice: null
+  gpu-memory-utilization: 0.9
+  kv-cache-dtype: auto
+  language-model-only: null
+  linear-backend: aiter
+  max-model-len: -1
+  max-num-batched-tokens: 2048
+  max-num-seqs: 256
+  moe-backend: aiter
+  reasoning-parser: glm47
+  speculative-config:
+    method: mtp
+    num_speculative_tokens: 3
+  tensor-parallel-size: 4
+  tool-call-parser: glm47
+env_vars:
+  NCCL_MIN_NCHANNELS: '112'
+  TORCH_BLAS_PREFER_HIPBLASLT: '1'
+  VLLM_ENGINE_READY_TIMEOUT_S: '3600'
+  VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS: '900'
+  VLLM_ROCM_QUICK_REDUCE_QUANTIZATION: INT4
+  VLLM_ROCM_USE_AITER: '1'
+  VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS: '1'
+  VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA: '1'
+  VLLM_USE_BREAKABLE_CUDAGRAPH: '1'

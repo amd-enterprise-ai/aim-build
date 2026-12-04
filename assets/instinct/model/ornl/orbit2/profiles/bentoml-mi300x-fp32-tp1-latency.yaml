@@ -1,0 +1,21 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+aim_id: ornl/orbit2
+model_id: ornl/orbit2
+metadata:
+  accelerator_count: 1
+  accelerator_model: MI300X
+  accelerator_type: gpu
+  engine: bentoml
+  job_type: service
+  metric: latency
+  precision: fp32
+  primary: true
+  type: optimized
+env_vars:
+  ORBIT2_AUTOCAST: '0'
+  ORBIT2_COMPILE: '0'
+  ORBIT2_INPUT_RES_DEG: '0.25'
+engine_args: {}

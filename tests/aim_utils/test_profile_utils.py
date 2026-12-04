@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from aim_common.object_model import (
@@ -24,6 +25,7 @@ from aim_utils.profile_utils import (
     ProfileFileValueResolver,
     ProfileManager,
     ProfileTypeEvaluator,
+    _check_profile_metadata,
     _get_metadata_profile_id_mismatches,
     cli,
 )
@@ -504,3 +506,35 @@ class TestProfileMutationCommandsAssetsPathOptional:
         assert result.exit_code == 0, result.output
         mock_for_path.assert_called_once_with(str(assets_instinct_path))
         mock_for_root.assert_not_called()
+
+
+class TestCheckProfileMetadataModality:
+    """The check-profile-names hook applies the modality rule to each profile."""
+
+    METADATA = {
+        "engine": "vllm",
+        "accelerator_type": "gpu",
+        "accelerator_model": "MI300X",
+        "precision": "fp16",
+        "accelerator_count": 1,
+        "metric": "throughput",
+        "type": "optimized",
+    }
+
+    @classmethod
+    def _errors(cls, tmp_path, engine_args, **metadata):
+        profile_path = tmp_path / "vllm-mi300x-fp16-tp1-throughput.yaml"
+        profile_path.write_text(yaml.safe_dump({"metadata": {**cls.METADATA, **metadata}, "engine_args": engine_args}))
+        manager = MagicMock()
+        manager.get_yamls.return_value = [profile_path]
+        with patch.object(ProfileManager, "for_optional_path", return_value=manager):
+            return _check_profile_metadata(None)
+
+    def test_pooling_profile_without_a_modality_is_reported(self, tmp_path):
+        assert self._errors(tmp_path, {"runner": "pooling"}) == 1
+
+    def test_pooling_profile_with_its_modality_passes(self, tmp_path):
+        assert self._errors(tmp_path, {"runner": "pooling"}, features=["embed"]) == 0
+
+    def test_generation_profile_passes(self, tmp_path):
+        assert self._errors(tmp_path, {"max-model-len": 4096}) == 0

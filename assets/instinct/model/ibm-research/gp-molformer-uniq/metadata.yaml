@@ -1,0 +1,58 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "IBM GP-MoLFormer-Uniq — generative molecular language model (SMILES)"
+      model:
+        canonicalName: "ibm-research/gp-molformer-uniq"
+        publisher: "IBM Research"
+        source: "https://huggingface.co/ibm-research/GP-MoLFormer-Uniq"
+        tags:
+          - "chemistry"
+          - "molecule-generation"
+          - "smiles"
+          - "drug-discovery"
+          - "transformer"
+          - "pytorch"
+        variants:
+          - "ibm-research/gp-molformer-uniq"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves GP-MoLFormer-Uniq with transformers 4.39.3 on PyTorch for ROCm,
+          in fp32. The model (about 190 MB) and the MoLFormer-XL tokenizer are
+          not in the image; they are downloaded from Hugging Face, pinned by
+          commit, into the model cache at startup. POST /v1/inference samples
+          SMILES strings, unconditionally or completing a SMILES scaffold, with
+          the sampling settings of IBM's generation scripts, and returns each
+          string with an RDKit validity flag and the validity and uniqueness of
+          the batch. aim-runtime evaluate scores 1000 unconditional samples for
+          validity, uniqueness and internal diversity, and 1000 completions of
+          c1cccc for validity. The one profile is for MI300X, of type optimized
+          and selected automatically there. It overrides no environment
+          variable, so the image defaults are served.
+      description:
+        full: >
+          GP-MoLFormer is a generative chemical language model from IBM Research:
+          a decoder-only transformer with linear attention and rotary position
+          embeddings, about 47 million parameters, that writes molecules as SMILES
+          strings token by token. GP-MoLFormer-Uniq was pretrained on the unique
+          molecules of ZINC15 and PubChem, about 650 million SMILES. It generates
+          novel, valid and diverse molecules from scratch, completes a partial
+          SMILES (scaffold-constrained decoration), and can be steered to
+          molecular properties by pair-tuning, which this image does not do. Ross,
+          J. et al. (2025), GP-MoLFormer: A Foundation Model For Molecular
+          Generation, arXiv:2405.04912.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "Apache-2.0"
+      description: "IBM GP-MoLFormer-Uniq: generative molecular language model sampling SMILES, served over HTTP."
+      documentation: "https://huggingface.co/ibm-research/GP-MoLFormer-Uniq"
+      source: "https://github.com/IBM/gp-molformer"

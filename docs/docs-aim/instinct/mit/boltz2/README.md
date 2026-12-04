@@ -102,6 +102,7 @@ The following profiles are available for this model:
 |Profile| Accelerator model |Precision|Engine|Accelerator count|Metric|Type|
 |-------|-------------------|---------|------|---------|------|----|
 |bentoml-mi300x-bf16-tp1-latency|MI300X|bf16|bentoml|1|latency|preview|
+|bentoml-mi355x-bf16-tp1-latency|MI355X|bf16|bentoml|1|latency|preview|
 
 The columns should be read as follows:
 * **Profile**: Name of the deployment profile.
@@ -120,14 +121,7 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: MIT.
-
-
-
 This model does not require a Hugging Face authentication.
-
-

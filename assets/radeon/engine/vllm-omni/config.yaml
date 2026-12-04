@@ -1,0 +1,23 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Engine image: vllm-omni 0.32.0 on the ROCm vLLM 0.32.0 image.
+#
+# base_image is what this builds FROM, and mirrors the BASE_IMAGE default in the
+# Dockerfile.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: rocm
+  base_repository: vllm
+  base_tag: rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0
+specialized: true
+
+dockerfile: assets/radeon/engine/vllm-omni/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  deployment: docs/templates/DEPLOYMENT.vllm-omni.md
+# The engine is not an AIM; only the model images built on it are documented.
+docs:
+  standalone: false

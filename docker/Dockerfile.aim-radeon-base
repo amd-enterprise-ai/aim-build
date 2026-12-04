@@ -82,6 +82,13 @@ RUN if [ "$INSTALL_LMCACHE" = "true" ]; then \
         echo "Skipping LMCache installation (INSTALL_LMCACHE=${INSTALL_LMCACHE})"; \
     fi
 
+# Install any base-flavor extra deps shipped in its config dir (copied above). Done
+# last, after LMCache, so nothing downstream re-pins them.
+RUN if [ -f "${AIM_CONFIG_PATH}/requirements-extra.txt" ]; then \
+        echo "Installing base extra requirements from ${AIM_CONFIG_PATH}/requirements-extra.txt"; \
+        pip3 install --no-cache-dir -r "${AIM_CONFIG_PATH}/requirements-extra.txt"; \
+    fi
+
 # Create cache directories
 RUN mkdir -p /workspace/model-cache
 

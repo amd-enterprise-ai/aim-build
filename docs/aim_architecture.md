@@ -100,6 +100,8 @@ Each profile YAML file follows a standardized structure with the following key s
   + `metric`: Optimization target ("latency" or "throughput")
   + `type`: Profile type classification (`optimized`, `unoptimized`, `preview`, or `general`). Also determines automatic-selection eligibility — see [Section 3.6](#36-controlling-profile-selection)
   + `primary`: Boolean flag marking this as the recommended profile for its accelerator model and metric combination (see [Section 3.7](#37-primary-profiles))
+  + `features`: Feature tokens the profile declares (see [Profile Feature Tokens](metadata_overview.md#profile-feature-tokens)). A pooling-task token (`embed`, `classify`, `rerank`, `token-classify`) makes the profile serve that task instead of text generation and selects the endpoint `aim-runtime validate` and `benchmark` call; a vLLM profile with one needs `runner: pooling` in `engine_args`
+  + `min_host_memory_gi`: Optional minimum host RAM in GiB for the whole deployment (not per accelerator), excluding `/dev/shm`. Set it when the model needs more host memory than its accelerator count suggests, for example for CPU offloading. It does not affect profile selection
 * **`engine_args`**: Engine-specific command-line arguments and parameters
 * **`env_vars`**: Environment variables to set during runtime execution
 

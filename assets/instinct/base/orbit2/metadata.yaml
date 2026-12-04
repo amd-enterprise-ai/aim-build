@@ -1,0 +1,25 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "AIM Base — ORBIT-2 (BentoML)"
+      release:
+        notes: ""
+      description:
+        full: >
+          Adds the AIM runtime and the ORBIT-2 ModelHarness on top of the
+          ORBIT-2 engine image. The harness drives validate, benchmark, and
+          evaluate against the running BentoML service. A model image on top
+          supplies only profiles, env vars, and config.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: ""
+      licenses: "MIT"
+      description: "AIM base for the ORNL ORBIT-2 climate-downscaling AIM, served over HTTP via BentoML on Instinct."
+      documentation: ""
+      source: "https://github.com/amd-enterprise-ai/aim-build"

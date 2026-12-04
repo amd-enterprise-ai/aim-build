@@ -1,0 +1,36 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Describes the base image itself, not any one checkpoint.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "AIM base for the Google DeepMind GenCast weather-forecasting models served over HTTP via BentoML on Instinct."
+      documentation: "https://github.com/amd-enterprise-ai/aim-build"
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — Google DeepMind GenCast weather forecasting (BentoML)"
+      release:
+        notes: >
+          First release. Adds the AIM runtime, the GenCast harness and one ERA5
+          example (2019-03-29T00 to 2019-03-31T12, 12-hourly) for the harness to
+          the GenCast engine image, which serves a GenCast checkpoint chosen by
+          GENCAST_CHECKPOINT with weathernext 0.3.0 on JAX for ROCm through the
+          BentoML service. aim-runtime validate runs 11 checks, including ensemble
+          member and seed checks; benchmark times 48-hour forecasts of one
+          member; evaluate scores a 4-member 48-hour forecast against the ERA5
+          analyses with ensemble-mean RMSE, fair CRPS and spread/skill.
+      description:
+        full: >
+          Adds the AIM runtime and the GenCast harness to the GenCast engine
+          image. The harness drives validate, benchmark and evaluate against the
+          running BentoML service over HTTP, using the ERA5 example this image
+          holds as the initial condition and as the truth forecasts are
+          scored against. A model image on top supplies only profiles, the
+          checkpoint setting and config.

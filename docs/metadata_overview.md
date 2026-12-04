@@ -246,3 +246,58 @@ criteria described above:
 ```bash
 python -m aim_utils.profile_utils set-primary-flags
 ```
+
+## Profile Feature Tokens
+
+Each profile YAML carries an optional `metadata.features` list — a set of string tokens that declare what a profile
+supports. It is a single, unified interface: the runtime uses it both to configure the vLLM adapter runtime and to
+gate which validation checks apply. Accuracy-evaluation task sets are reserved for a later update, after
+summaries and base comparisons support per-profile tasks. It replaces the retired `metadata.capabilities` boolean block.
+
+```yaml
+metadata:
+  accelerator_count: 1
+  accelerator_model: MI300X
+  accelerator_type: gpu
+  engine: vllm
+  features:
+  - reasoning
+  - tool-calling
+  - structured-outputs
+  metric: latency
+  precision: fp4
+  type: optimized
+```
+
+### Known tokens
+
+| Token                  | Group           | Effect                                                                                 |
+| ---------------------- | --------------- | -------------------------------------------------------------------------------------- |
+| `adapters`             | adapter         | Full LoRA support (static + dynamic add/remove/reload).                                |
+| `adapters-scale-only`  | adapter         | LoRA with limited dynamic support (static + scale-toggle only), e.g. llama.cpp.        |
+| `reasoning`            | validation-gate | Runs the reasoning validation check.                                                    |
+| `tool-calling`         | validation-gate | Runs the tool-invocation and tool-avoidance validation checks.                         |
+| `structured-outputs`   | validation-gate | Runs the structured-output validation checks (constrained decoding).                   |
+| `embed`                | pooling-task    | Serves sentence embeddings (`/v1/embeddings`) instead of text generation.              |
+| `classify`             | pooling-task    | Serves sequence classification (`/classify`) instead of text generation.               |
+| `rerank`               | pooling-task    | Serves cross-encoder scores for query/document pairs (`/v1/rerank`).                   |
+| `token-classify`       | pooling-task    | Serves per-token classification (`/pooling`) instead of text generation.               |
+
+### Rules
+
+- **At most one adapter token** (`adapters` or `adapters-scale-only`) may be declared — they are mutually exclusive.
+- **At most one pooling-task token** may be declared. A profile with one serves that task: validation runs its
+  endpoint check instead of the completions, capability and adapter checks, and benchmarking uses its client. A vLLM
+  profile with a pooling-task token needs `runner: pooling`, and cannot declare a validation-gate token; the
+  `check-profile-names` hook and the `profile_schema` check enforce both.
+  Every other token is a free, additive choice.
+- Tokens are normalized on load: leading/trailing whitespace is stripped, they are lowercased, and underscores are
+  converted to hyphens (so `tool_calling` becomes `tool-calling`). Duplicates are removed while preserving order.
+- `features` is a published cross-repo interface: unknown tokens are **warned about, not rejected**, so new tokens can
+  roll out without breaking already-deployed images. aim-build is the only validator of this field.
+- A capability the profile does not declare is reported by validation as **explicitly unvalidated** (rendered `UNVAL`
+  by `aim-runtime validate`), which is visually distinct from a pass and excluded from the pass/fail verdict.
+
+> **Deprecated:** the old `metadata.capabilities` block (`tool_calling` / `structured_outputs` / `reasoning` booleans)
+> is still accepted for one release. On load it is translated into the equivalent feature tokens with a warning; migrate
+> profiles to `metadata.features` and drop the block.

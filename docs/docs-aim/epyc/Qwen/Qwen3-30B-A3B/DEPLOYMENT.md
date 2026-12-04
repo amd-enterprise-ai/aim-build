@@ -23,7 +23,7 @@ This guide assumes EPYC_9965 accelerator on the target system.
 ```bash
 docker run \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
 ```
 
 
@@ -38,7 +38,7 @@ docker run \
   -e AIM_METRIC=throughput \
   -e AIM_PORT=8080 \
   -p 8080:8080 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
 ```
 
 ## 2. Model caching for production
@@ -54,7 +54,7 @@ mkdir -p /path/to/model-cache
 # Download model using the download-to-cache command
 docker run --rm \
   -v /path/to/model-cache:/workspace/model-cache \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0 \
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview \
   download-to-cache --model-id Qwen/Qwen3-30B-A3B
 ```
 
@@ -64,7 +64,7 @@ docker run --rm \
 docker run \
   -v /path/to/model-cache:/workspace/model-cache \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
 ```
 
 ## 3. Kubernetes deployment
@@ -95,7 +95,7 @@ spec:
     spec:
       containers:
         - name: minimal-aim-deployment
-          image: amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+          image: amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
           imagePullPolicy: Always
           env:
             - name: AIM_PRECISION
@@ -258,7 +258,7 @@ docker run \
   -v $(pwd)/custom-profiles:/workspace/aim-runtime/profiles/custom \
   -e AIM_METRIC=throughput \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
 ```
 
 ### 5.2 Using profiles excluded from automatic selection
@@ -270,7 +270,7 @@ desired profile identifier. Profile identifier is the filename of the profile wi
 docker run \
   -e AIM_PROFILE_ID=vllm-epyc_zen5-bf16-tp1-latency \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
 ```
 
 ## 6. Monitoring and troubleshooting
@@ -281,7 +281,7 @@ A general help command is available as follows:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0 \
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview \
   --help
 ```
 
@@ -289,7 +289,7 @@ A help command for specific subcommands is also available:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0 \
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview \
   <subcommand> --help
 ```
 
@@ -299,7 +299,7 @@ docker run \
 docker run \
   -e AIM_LOG_LEVEL=DEBUG \
   -p 8000:8000 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview
 ```
 
 ### 6.3 Checking profile selection results
@@ -311,7 +311,7 @@ docker run \
   -e AIM_ACCELERATOR_COUNT=188 \
   -e AIM_PRECISION=bf16 \
   -e AIM_ACCELERATOR_MODEL=EPYC_9965 \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0 \
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview \
   dry-run
 ```
 
@@ -319,7 +319,7 @@ docker run \
 
 ```bash
 docker run \
-  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:0.13.0 \
+  amdenterpriseai/aim-epyc-qwen-qwen3-30b-a3b:2026.7.0-preview \
   list-profiles
 ```
 

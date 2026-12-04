@@ -1,0 +1,21 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+aim_id: nvidia/corrdiff
+model_id: nvidia/corrdiff
+metadata:
+  accelerator_count: 1
+  accelerator_model: MI300X
+  accelerator_type: gpu
+  engine: bentoml
+  job_type: service
+  metric: latency
+  precision: fp32
+  primary: true
+  type: optimized
+env_vars:
+  CORRDIFF_NUMBER_OF_STEPS: '8'
+  CORRDIFF_NUM_SAMPLES: '2'
+  CORRDIFF_SOLVER: euler
+engine_args: {}

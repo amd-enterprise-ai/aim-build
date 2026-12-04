@@ -14,7 +14,7 @@ metadata:
   metric: latency
   precision: fp4
   primary: false
-  type: unoptimized
+  type: optimized
 engine_args:
   attention-backend: ROCM_AITER_UNIFIED_ATTN
   block-size: 64
@@ -38,5 +38,4 @@ env_vars:
   TORCH_BLAS_PREFER_HIPBLASLT: '1'
   VLLM_DO_NOT_TRACK: '1'
   VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS: '900'
-  VLLM_ROCM_QUICK_REDUCE_QUANTIZATION: INT4
   VLLM_ROCM_USE_AITER: '1'

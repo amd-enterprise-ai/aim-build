@@ -102,6 +102,7 @@ class TestTaskScore:
             "num_fewshot": 5,
             "higher_is_better": True,
             "extra_metrics": {},
+            "diagnostic": False,
         }
 
     def test_to_dict_publishes_every_field_of_the_record(self):
@@ -138,6 +139,16 @@ class TestEvaluationResults:
         assert published["accuracy"] == 0.8317
         assert published["primary_task"] == "gsm8k"
         assert 0.0 <= published["accuracy"] <= 1.0
+
+    def test_a_diagnostic_score_is_never_the_headline(self, results, gsm8k_score):
+        check = dataclasses.replace(gsm8k_score, task="reference", metric="min_cosine", value=1.0, diagnostic=True)
+
+        reported_first = dataclasses.replace(results, tasks=(check, gsm8k_score))
+        only_diagnostic = dataclasses.replace(results, tasks=(check,))
+
+        assert (reported_first.primary.task, reported_first.accuracy) == ("gsm8k", 0.8317)
+        assert (only_diagnostic.primary, only_diagnostic.accuracy) == (None, None)
+        assert only_diagnostic.to_dict()["evaluation"]["tasks"] == [check.to_dict()], "still reported"
 
     def test_the_envelope_describes_the_run(self, results):
         envelope = results.to_dict()["evaluation"]

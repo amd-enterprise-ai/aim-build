@@ -1,0 +1,8 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# BentoML entrypoint. Dockerfile COPY src/ → /workspace/model/src/. Serve uses
+# --working-dir /workspace/model, so this import is src.service (modules are not
+# flattened onto /workspace/model/).
+service: "src.service:CorrDiffService"

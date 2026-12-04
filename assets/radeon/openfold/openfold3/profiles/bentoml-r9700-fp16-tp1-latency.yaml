@@ -1,0 +1,34 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Data-parallel, not tensor-parallel: OpenFold3 does not shard a model across
+# accelerators. accelerator_count is the number of BentoML workers, each pinned
+# to one accelerator. The serving recipe matches bentoml-mi300x-fp16-tp1-latency,
+# which was measured on MI300X. This is a preview profile, so automatic
+# selection picks it on R9700.
+
+aim_id: openfold/openfold3
+model_id: openfold/openfold3
+metadata:
+  accelerator_count: 1
+  accelerator_model: R9700
+  accelerator_type: gpu
+  engine: bentoml
+  metric: latency
+  precision: fp16
+  primary: true
+  type: preview
+engine_args: {}
+env_vars:
+  BENTOML_DISABLE_GPU_ALLOCATION: '1'
+  NCCL_MIN_NCHANNELS: '112'
+  OPENFOLD3_ACCELERATOR: gpu
+  OPENFOLD3_BUCKET: '1'
+  OPENFOLD3_COMPILE_DIFFUSION_CONDITIONING: inductor
+  OPENFOLD3_COMPILE_DIFFUSION_TRANSFORMER: inductor
+  OPENFOLD3_COMPILE_PAIRFORMER_BLOCK: inductor
+  OPENFOLD3_COMPILE_PAIRFORMER_BLOCK_MODE: max-autotune-no-cudagraphs
+  OPENFOLD3_INDUCTOR_GEMM_BACKENDS: TRITON
+  OPENFOLD3_NUM_WORKERS: '0'
+  TORCH_BLAS_PREFER_HIPBLASLT: '1'

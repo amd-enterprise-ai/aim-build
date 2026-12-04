@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 from pydantic import model_validator
 from pydantic.functional_validators import ModelWrapValidatorHandler
 
-from aim_common.object_model import AdapterToken
+from aim_common.object_model import FeatureToken
 from aim_runtime.config import AdapterMode
 from aim_runtime.engines.adapters import enumerate_adapters
 from aim_runtime.engines.base import BaseEngine
@@ -416,7 +416,7 @@ class VllmEngine(BaseEngine):
             return False
         if profile is None or profile.metadata is None:
             return True
-        return profile.metadata.adapter_token == AdapterToken.ADAPTERS
+        return profile.metadata.adapter_token == FeatureToken.ADAPTERS
 
     def build_adapter_runtime(self, profile: "Profile | None") -> tuple[dict[str, Any], dict[str, str]]:
         """Translate the AIM_ADAPTER_* contract into vLLM flags + env.

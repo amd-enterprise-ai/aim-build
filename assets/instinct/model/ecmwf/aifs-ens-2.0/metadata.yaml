@@ -1,0 +1,81 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+com:
+  amd:
+    aim:
+      title: "ECMWF AIFS ENS 2.0 — global medium-range ensemble weather forecasting"
+      model:
+        canonicalName: "ecmwf/aifs-ens-2.0"
+        publisher: "ECMWF"
+        source: "https://huggingface.co/ecmwf/aifs-ens-2.0"
+        tags:
+          - "weather-forecasting"
+          - "global-forecast"
+          - "medium-range"
+          - "ensemble-forecast"
+          - "graph-neural-network"
+        variants:
+          - "ecmwf/aifs-ens-2.0"
+      hfToken:
+        required: false
+      release:
+        notes: >
+          Serves the aifs-ens-crps-2.0.ckpt checkpoint with anemoi-inference
+          0.8.3 on ROCm, from the same engine and base images as AIFS Single
+          2.0. The checkpoint and lsm.grib (about 2.6 GB) are not in the image;
+          they are downloaded from Hugging Face into the model cache at
+          startup, or read from AIFS_WEIGHTS_DIR. POST /v1/inference takes the
+          initial condition as a GRIB2 file of the 0.25-degree step-0 fields at
+          two times 6 hours apart, inline as input_grib_b64 or as
+          input_grib_path under AIM_INPUT_PATH, the number of 6-hour steps, the
+          number of members (up to 16) and a seed. For testing, the image holds
+          ten days of ECMWF Open Data analyses (2026-10-01T00 to 2026-10-10T18,
+          6-hourly) and perturbed ensemble members 1 and 2 at four times, read
+          with init_time and input_dir, where members can also start from the
+          perturbed members. They are © ECMWF, CC-BY-4.0, attributed in
+          /workspace/NOTICE.md. It writes a NetCDF forecast on
+          the N320 grid with a member dimension. aim-runtime evaluate scores a
+          120-hour forecast against the same analyses; validate also checks that
+          members differ and that the same seed gives the same forecast. The
+          single MI300X profile is of type optimized; it overrides no environment
+          variable, so the image defaults are served.
+      description:
+        full: >
+          The AIFS is ECMWF's Artificial Intelligence Forecasting System. It
+          consists of two data-driven medium-range forecast models: AIFS Single
+          v2 and AIFS ENS v2 (served here). AIFS ENS v2 was implemented on 12
+          May 2026 and supersedes version 1. It is run operationally by ECMWF,
+          generating a 51-member 15-day (6-hourly) global forecast four times
+          per day. The release of AIFS v2 introduces a new wave component,
+          including 11 wave variables, marking ECMWF's first operational
+          data-driven wave forecasts; the addition of a new snow variable to the
+          existing land component; the addition of tropical cyclone track
+          forecasts; the addition of two variables already present in AIFS
+          Single (vsw and cp), to harmonise the two models; improved vertical
+          velocities, by changing parameter W from a prognostic to a diagnostic
+          field; and an improved representation of the stratosphere, with the
+          addition of pressure level fields at 10 hPa. Architectural changes
+          include replacing the afCRPS loss function used in AIFS ENS v1 with a
+          multi-scale loss; imposing the same variable bounding as is used by
+          the AIFS Single model, improving physical consistency; revised graph
+          features, utilising more edges in the decoder; and an improved
+          training regime, using 1 year of additional training data compared to
+          AIFS ENS v1. AIFS ENS v2 is based on a graph neural network (GNN)
+          encoder and decoder, and a sliding window transformer processor. The
+          model has a flexible and modular design and supports several levels of
+          parallelism to enable training on high resolution input data. AIFS
+          forecast skill is assessed by comparing its forecasts to numerical
+          weather prediction (NWP) analyses and direct observational data. It
+          runs on the N320 grid (approximately 0.25 degrees, about 31 km) with
+          14 pressure levels from 10 to 1000 hPa.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "CC-BY-4.0"
+      description: "ECMWF AIFS ENS 2.0: global medium-range ensemble weather forecaster served over HTTP."
+      documentation: "https://huggingface.co/ecmwf/aifs-ens-2.0"
+      source: "https://huggingface.co/ecmwf/aifs-ens-2.0"

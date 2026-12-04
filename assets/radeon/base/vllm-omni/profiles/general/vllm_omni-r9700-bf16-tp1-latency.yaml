@@ -1,0 +1,22 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+metadata:
+  accelerator_count: 1
+  accelerator_model: R9700
+  accelerator_type: gpu
+  engine: vllm_omni
+  metric: latency
+  precision: bf16
+  type: general
+engine_args:
+  gpu-memory-utilization: 0.95
+  usp: 1
+  vae-patch-parallel-size: 1
+  vae-use-tiling: true
+env_vars:
+  FLASH_ATTENTION_TRITON_AMD_ENABLE: 'TRUE'
+  TORCH_BLAS_PREFER_HIPBLASLT: '1'
+  TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL: '1'
+  VLLM_DO_NOT_TRACK: '1'

@@ -3,16 +3,12 @@
 # SPDX-License-Identifier: MIT
 
 # ── Shared MONAI AIM dependencies (identical across most models) ──
-bentoml>=1.1.0
+bentoml==1.4.39
 huggingface_hub
 nibabel
-pillow
+pillow==13.0.0
 pytorch-ignite
-tqdm
-pydicom
-scipy
 numpy==1.26.4
-connected-components-3d
 # `monai` is installed with --no-deps in the Dockerfile (to keep the base
 # image's ROCm torch), so MONAI's own deps must be listed here.
 # requests is used by huggingface_hub at runtime.

@@ -21,7 +21,9 @@ from aim_runtime.evaluation.config import (
     CONCURRENCY_HIGH_TP,
     CONCURRENCY_LOW_TP,
     DEFAULT_CONFIG_FILENAME,
+    IN_IMAGE_MODEL_CONFIG_PATH,
     MAX_RETRIES,
+    MODEL_CONFIG_FILENAME,
     NUM_FEWSHOT,
     REQUEST_TIMEOUT_SECONDS_ACCELERATED,
     REQUEST_TIMEOUT_SECONDS_CPU,
@@ -30,6 +32,7 @@ from aim_runtime.evaluation.settings import (
     AccuracyEvalConfig,
     EvaluationSettings,
     concurrency_for,
+    in_image_model_config_file,
     load_evaluation_config,
     request_timeout_for,
 )
@@ -229,6 +232,120 @@ class TestResolve:
         assert settings.service_url == SERVICE_URL
 
 
+class TestModelConfigFile:
+    """A model's own evaluation-config.yaml, between the shipped defaults and overrides."""
+
+    def test_the_model_file_beats_the_shipped_defaults(self, tmp_path):
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("tasks: [stsb, reference]\nlimit: 50\n")
+
+        settings = EvaluationSettings.resolve(model=MODEL, service_url=SERVICE_URL, model_config_file=model_file)
+
+        assert settings.tasks == ("stsb", "reference")
+        assert settings.limit == 50
+
+    def test_overrides_beat_the_model_file(self, tmp_path):
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("tasks: mmlu\nlimit: 50\n")
+
+        settings = EvaluationSettings.resolve(
+            model=MODEL, service_url=SERVICE_URL, model_config_file=model_file, overrides={"limit": 5}
+        )
+
+        assert settings.tasks == ("mmlu",)
+        assert settings.limit == 5
+
+    def test_backend_args_merge_across_all_three_layers(self, tmp_path):
+        config_file = tmp_path / "shipped.yaml"
+        config_file.write_text("backend_args:\n  apply_chat_template: true\n  max_gen_toks: 2048\n")
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("backend_args:\n  apply_chat_template: false\n")
+
+        settings = EvaluationSettings.resolve(
+            model=MODEL,
+            service_url=SERVICE_URL,
+            config_file=config_file,
+            model_config_file=model_file,
+            overrides={"backend_args": {"trust_remote_code": True}},
+        )
+
+        assert settings.backend_args == {
+            "apply_chat_template": False,
+            "max_gen_toks": 2048,
+            "trust_remote_code": True,
+        }
+
+    def test_profile_backend_args_sit_between_the_settings_file_and_the_model_file(self, tmp_path):
+        config_file = tmp_path / "shipped.yaml"
+        config_file.write_text("backend_args:\n  trust_remote_code: false\n  max_gen_toks: 2048\n")
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("backend_args:\n  max_gen_toks: 1024\n")
+
+        settings = EvaluationSettings.resolve(
+            model=MODEL,
+            service_url=SERVICE_URL,
+            config_file=config_file,
+            model_config_file=model_file,
+            profile_backend_args={"trust_remote_code": True, "max_gen_toks": 4096},
+        )
+
+        assert settings.backend_args == {"trust_remote_code": True, "max_gen_toks": 1024}
+
+    def test_wire_defaults_sit_above_the_settings_file_and_below_the_profile_and_the_model_file(self, tmp_path):
+        config_file = tmp_path / "shipped.yaml"
+        config_file.write_text("tasks: gsm8k\nlimit: 10\nbackend_args:\n  model_type: shipped\n  max_gen_toks: 2048\n")
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("limit: 50\n")
+
+        settings = EvaluationSettings.resolve(
+            model=MODEL,
+            service_url=SERVICE_URL,
+            config_file=config_file,
+            model_config_file=model_file,
+            profile_backend_args={"trust_remote_code": True, "model_type": "profile"},
+            wire_defaults={"tasks": "mmlu", "limit": 20, "backend_args": {"model_type": "wire", "max_gen_toks": 64}},
+            overrides={"output_dir": tmp_path},
+        )
+
+        assert settings.tasks == ("mmlu",)
+        assert settings.limit == 50
+        assert settings.backend_args == {"model_type": "profile", "max_gen_toks": 64, "trust_remote_code": True}
+
+    def test_an_unknown_setting_in_the_model_file_is_reported(self, tmp_path):
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("taks: gsm8k\n")
+
+        with pytest.raises(ValueError, match="taks"):
+            EvaluationSettings.resolve(model=MODEL, service_url=SERVICE_URL, model_config_file=model_file)
+
+    def test_an_image_without_a_model_file_has_none(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(evaluation_settings, "IN_IMAGE_MODEL_CONFIG_PATH", str(tmp_path / "missing.yaml"))
+
+        assert in_image_model_config_file() is None
+
+    def test_a_model_image_finds_its_file(self, tmp_path, monkeypatch):
+        model_file = tmp_path / "evaluation-config.yaml"
+        model_file.write_text("tasks: gsm8k\n")
+        monkeypatch.setattr(evaluation_settings, "IN_IMAGE_MODEL_CONFIG_PATH", str(model_file))
+
+        assert in_image_model_config_file() == model_file
+
+    def test_the_model_image_copies_the_file_where_the_runtime_reads_it(self):
+        dockerfile = (Path(__file__).parents[3] / "docker" / "Dockerfile.aim").read_text(encoding="utf-8")
+
+        assert f"{Path(IN_IMAGE_MODEL_CONFIG_PATH).parent}/" in dockerfile
+        assert f"/{MODEL_CONFIG_FILENAME[:-1]}[{MODEL_CONFIG_FILENAME[-1]}]" in dockerfile
+
+
+MODEL_CONFIG_FILES = sorted((Path(__file__).parents[3] / "assets").glob(f"*/*/*/{MODEL_CONFIG_FILENAME}"))
+
+
+@pytest.mark.parametrize("model_file", MODEL_CONFIG_FILES, ids=lambda path: "/".join(path.parts[-4:-1]))
+def test_every_models_settings_file_is_valid(model_file):
+    """A typo in a model's file should fail here, not part-way through an evaluation."""
+    load_evaluation_config(model_file)
+
+
 class TestLoadEvaluationConfig:
     """Test suite for reading the settings file."""
 
@@ -274,16 +391,33 @@ class TestAccuracyEvalConfig:
         assert config.lm_eval_model_type == "local-completions"
         assert config.tasks == "gsm8k"
         assert config.apply_chat_template is False
+        assert config.feature_task_sets == ()
 
-    def test_json_shape_is_unchanged(self):
+    def test_is_hashable_and_reads_and_writes_feature_task_sets_as_a_mapping(self):
+        config = AccuracyEvalConfig(feature_task_sets={"reasoning": "", "tool-calling": ""})
+
+        assert hash(config) == hash(AccuracyEvalConfig.from_json(config.to_json()))
+        assert config.feature_task_sets == (("reasoning", ""), ("tool-calling", ""))
+        assert json.loads(config.to_json())["feature_task_sets"] == {"reasoning": "", "tool-calling": ""}
+
+    def test_json_shape_includes_feature_task_sets(self):
         payload = json.loads(AccuracyEvalConfig(tasks="mmlu", apply_chat_template=True).to_json())
 
-        assert payload == {"lm_eval_model_type": "local-completions", "tasks": "mmlu", "apply_chat_template": True}
+        assert payload == {
+            "lm_eval_model_type": "local-completions",
+            "tasks": "mmlu",
+            "apply_chat_template": True,
+            "feature_task_sets": {},
+        }
 
     def test_json_round_trip(self):
         original = AccuracyEvalConfig(lm_eval_model_type="local-chat-completions", tasks="hellaswag")
 
         assert AccuracyEvalConfig.from_json(original.to_json()) == original
+
+    def test_feature_task_sets_must_stay_empty(self):
+        with pytest.raises(ValidationError, match="must stay empty"):
+            AccuracyEvalConfig(feature_task_sets={"reasoning": "aime"})
 
     def test_loads_from_yaml(self, tmp_path):
         config_file = tmp_path / "accuracy-config.yaml"

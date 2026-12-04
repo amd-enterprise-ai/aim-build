@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import logging
 import sys
 import types
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -108,6 +110,33 @@ def test_key_change_restarts_the_warm_up():
     graph(_Tensor(True), _Tensor(True), multiplicity=5)
     graph(_Tensor(True), _Tensor(True), multiplicity=5, other=object())
     assert score.calls == 2
+
+
+def test_a_run_keeps_its_conditioning_alive_so_that_no_id_can_be_reused():
+    _, graph, _, _ = _model()
+    graph.start_run()
+    conditioning = _Tensor(True)
+    ref = weakref.ref(conditioning)
+    graph(_Tensor(True), _Tensor(True), cond=conditioning)
+    del conditioning
+    gc.collect()
+    assert ref() is not None
+    graph.end_run()
+    gc.collect()
+    assert ref() is None
+
+
+def test_a_new_conditioning_tensor_starts_a_new_warm_up_and_gets_no_replay(monkeypatch):
+    events = _fake_torch(monkeypatch)
+    score = _Doubling()
+    graph = score_graph.ScoreGraph(score.forward)
+    graph.start_run()
+    graph(_Tensor(True, 1), _Tensor(True), cond=_Tensor(True))
+    graph(_Tensor(True, 2), _Tensor(True), cond=_Tensor(True))
+    assert score.calls == 2
+    assert events == []
+    assert graph.replays == 0
+    assert graph._local.run.graph is None  # noqa: SLF001
 
 
 def test_failed_capture_runs_eager_and_turns_the_graph_off(monkeypatch):

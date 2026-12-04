@@ -1,0 +1,23 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# torch comes from the rocm/pytorch base image and must not be listed; the
+# Dockerfile checks that its +rocm build survived the install.
+
+# Serving engine. Must stay >= 1.4.8, where bentoml.use_arguments() was added.
+bentoml==1.4.39
+# anyio and pydantic must match the AIM runtime's pins, which the base installs last.
+anyio==4.16.0
+pydantic==2.14.2
+
+# GP-MoLFormer's remote code (modeling_molformer.py) imports transformers.onnx,
+# which transformers 4.40 removed, so transformers stays at 4.39.3. That release
+# checks at import that huggingface-hub is below 1.0 and tokenizers below 0.19.
+transformers==4.39.3
+tokenizers==0.15.2
+safetensors==0.8.0
+huggingface-hub==0.36.2
+
+# Validity and uniqueness of the generated SMILES.
+rdkit==2026.3.1

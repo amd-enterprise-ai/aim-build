@@ -125,15 +125,8 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: llama3.1, MIT.
-
-
-
 This model requires a Hugging Face authentication. See instructions on how to get a Hugging Face token [here](https://huggingface.co/docs/hub/en/security-tokens).
 To run AIM with this model, set the `HF_TOKEN` environment variable with your Hugging Face token value.
-
-

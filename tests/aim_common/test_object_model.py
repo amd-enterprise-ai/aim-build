@@ -9,7 +9,6 @@ from aim_common import (
     GPUModel,
     Metric,
     Precision,
-    ProfileCapabilities,
     ProfileMetadata,
     ProfileType,
 )
@@ -58,7 +57,7 @@ def test_gpu_model_from_string_with_default_happy_path():
     assert GPUModel.from_string_with_default(None) is None
 
 
-def test_profile_metadata_capabilities_default_all_false():
+def test_profile_metadata_features_default_empty():
     profile = ProfileMetadata(
         accelerator_type=AcceleratorType.GPU,
         engine=Engine.VLLM,
@@ -69,12 +68,11 @@ def test_profile_metadata_capabilities_default_all_false():
         type=ProfileType.GENERAL,
     )
 
-    assert profile.capabilities.tool_calling is False
-    assert profile.capabilities.structured_outputs is False
-    assert profile.capabilities.reasoning is False
+    assert profile.features == []
+    assert profile.has_feature("reasoning") is False
 
 
-def test_profile_metadata_capabilities_round_trip():
+def test_profile_metadata_features_round_trip():
     profile = ProfileMetadata(
         accelerator_type=AcceleratorType.GPU,
         engine=Engine.VLLM,
@@ -83,17 +81,19 @@ def test_profile_metadata_capabilities_round_trip():
         accelerator_count=1,
         metric=Metric.LATENCY,
         type=ProfileType.GENERAL,
-        capabilities=ProfileCapabilities(tool_calling=True, structured_outputs=True, reasoning=True),
+        features=["reasoning", "tool-calling", "structured-outputs"],
     )
 
     restored = ProfileMetadata.from_dict(profile.to_dict())
 
-    assert restored.capabilities.tool_calling is True
-    assert restored.capabilities.structured_outputs is True
-    assert restored.capabilities.reasoning is True
+    assert restored.has_feature("reasoning") is True
+    assert restored.has_feature("tool-calling") is True
+    assert restored.has_feature("structured-outputs") is True
 
 
-def test_profile_metadata_capabilities_partial_round_trip():
+def test_profile_metadata_legacy_capabilities_migrated_to_features():
+    # The retired capabilities block is accepted for one release and mapped
+    # onto feature tokens.
     restored = ProfileMetadata.from_dict(
         {
             "engine": "vllm",
@@ -107,9 +107,9 @@ def test_profile_metadata_capabilities_partial_round_trip():
         }
     )
 
-    assert restored.capabilities.reasoning is True
-    assert restored.capabilities.tool_calling is False
-    assert restored.capabilities.structured_outputs is False
+    assert restored.has_feature("reasoning") is True
+    assert restored.has_feature("tool-calling") is False
+    assert restored.has_feature("structured-outputs") is False
 
 
 def test_profile_metadata_accepts_fp64():

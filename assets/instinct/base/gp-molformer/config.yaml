@@ -1,0 +1,25 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Base image for GP-MoLFormer: the AIM runtime and the GP-MoLFormer harness on
+# top of the engine image at assets/instinct/engine/gp-molformer/.
+#
+# base_image is the engine image this builds FROM, not the upstream vendor
+# image. The repository and tag below apply to a manual build; an automated
+# build resolves them when it builds the engine image.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: silogenai
+  base_repository: aim-instinct-engine-gp-molformer
+  base_tag: "2026.26.1"
+specialized: true
+
+dockerfile: assets/instinct/base/gp-molformer/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  deployment: docs/templates/DEPLOYMENT.bentoml.md
+# The base serves nothing until a model image adds a profile.
+docs:
+  standalone: false

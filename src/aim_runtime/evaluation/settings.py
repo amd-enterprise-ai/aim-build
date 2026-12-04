@@ -28,8 +28,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
+from aim_common import normalize_feature_token
 from aim_runtime.evaluation.config import (
     BACKEND_LM_EVAL,
     CONCURRENCY_HIGH_TP,
@@ -37,6 +38,7 @@ from aim_runtime.evaluation.config import (
     CONCURRENCY_TP_THRESHOLD,
     DEFAULT_CONFIG_FILENAME,
     DEFAULT_TASKS,
+    IN_IMAGE_MODEL_CONFIG_PATH,
     LM_EVAL_MODEL_TYPE,
     MAX_RETRIES,
     NUM_FEWSHOT,
@@ -158,6 +160,9 @@ class EvaluationSettings(BaseModel):
         tensor_parallel_size: int = 1,
         cpu_endpoint: bool = False,
         config_file: str | Path | None = None,
+        model_config_file: str | Path | None = None,
+        profile_backend_args: Mapping[str, Any] | None = None,
+        wire_defaults: Mapping[str, Any] | None = None,
         overrides: Mapping[str, Any] | None = None,
     ) -> "EvaluationSettings":
         """Build settings from every source, lowest precedence first.
@@ -165,7 +170,13 @@ class EvaluationSettings(BaseModel):
         1. Field defaults, i.e. the constants in ``config.py``.
         2. Concurrency and per-request timeout derived from the endpoint's shape.
         3. The settings file — shipped defaults, or ``config_file``.
-        4. ``overrides``: explicit per-run values, such as a harness ``--config``.
+        4. ``wire_defaults``: a caller's own defaults, such as the tasks and
+           backend arguments CI's wire config names.
+        5. ``profile_backend_args``: what the served profile implies, such as its
+           ``trust-remote-code`` engine flag.
+        6. ``model_config_file``: the evaluated model's own settings file, which
+           knows what the model should be evaluated on better than any default.
+        7. ``overrides``: explicit per-run values, such as a harness ``--config``.
 
         ``model`` and ``service_url`` are arguments rather than overrides because
         no configuration file can know them.
@@ -178,24 +189,46 @@ class EvaluationSettings(BaseModel):
 
         Keys in ``overrides`` that do not name a field are ignored: a harness
         ``--config`` is one bag shared by the whole run, so it legitimately
-        carries values for other subsystems. The settings file is checked
-        strictly instead, since it exists only for these settings.
+        carries values for other subsystems. The settings files are checked
+        strictly instead, since they exist only for these settings.
         """
         derived: dict[str, Any] = {
             "concurrency": concurrency_for(tensor_parallel_size),
             "request_timeout_seconds": request_timeout_for(cpu_endpoint),
         }
         from_file = load_evaluation_config(config_file)
+        from_model = load_evaluation_config(model_config_file) if model_config_file else {}
+        wire = dict(wire_defaults or {})
         selected, ignored = _split_known_fields(overrides or {})
         if ignored:
             logger.debug("Ignoring non-evaluation override(s): %s", ", ".join(ignored))
 
-        resolved = {**derived, **from_file, **selected, "model": model, "service_url": service_url}
-        backend_args = {**(from_file.get("backend_args") or {}), **(selected.get("backend_args") or {})}
+        resolved = {
+            **derived,
+            **from_file,
+            **wire,
+            **from_model,
+            **selected,
+            "model": model,
+            "service_url": service_url,
+        }
+        backend_args = {
+            **(from_file.get("backend_args") or {}),
+            **(wire.get("backend_args") or {}),
+            **(profile_backend_args or {}),
+            **(from_model.get("backend_args") or {}),
+            **(selected.get("backend_args") or {}),
+        }
         if backend_args:
             resolved["backend_args"] = backend_args
 
         return cls(**resolved)
+
+
+def in_image_model_config_file() -> Path | None:
+    """The model image's own settings file, or None where there is none (base images)."""
+    path = Path(IN_IMAGE_MODEL_CONFIG_PATH)
+    return path if path.is_file() else None
 
 
 def load_evaluation_config(config_file: str | Path | None = None) -> dict[str, Any]:
@@ -246,8 +279,59 @@ class AccuracyEvalConfig(BaseModel):
         ),
     )
     apply_chat_template: bool = Field(default=False, description="Whether to apply chat template during evaluation")
+    feature_task_sets: tuple[tuple[str, str], ...] = Field(
+        default=(),
+        description=(
+            "Reserved lm-eval task sets keyed by metadata.features token, as (token, tasks) pairs; "
+            "read from and written as a mapping. Values must stay empty until summaries and base "
+            "comparisons use the same per-profile task set."
+        ),
+    )
 
     model_config = {"frozen": True}
+
+    @field_validator("feature_task_sets", mode="before")
+    @classmethod
+    def _feature_task_sets_from_mapping(cls, value: Any) -> Any:
+        return tuple(value.items()) if isinstance(value, Mapping) else value
+
+    @field_serializer("feature_task_sets")
+    def _feature_task_sets_as_mapping(self, value: tuple[tuple[str, str], ...]) -> dict[str, str]:
+        return dict(value)
+
+    @field_validator("feature_task_sets")
+    @classmethod
+    def _feature_task_sets_must_stay_empty(cls, value: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+        if any(cls._split_tasks(tasks) for _, tasks in value):
+            raise ValueError(
+                "feature_task_sets must stay empty until accuracy summaries and base comparisons "
+                "use the same per-profile task set"
+            )
+        return value
+
+    def tasks_for(self, features: list[str]) -> str:
+        """Resolve the lm-eval ``--tasks`` string for a profile's declared features.
+
+        Starts from the base ``tasks`` and appends matching feature task sets,
+        de-duplicating while preserving order. When no feature adds a task the
+        ``tasks`` string is returned verbatim: it is the eval name that summaries
+        and base comparisons query by exact match.
+        """
+        declared = {normalize_feature_token(str(feature)) for feature in (features or [])}
+        resolved = list(dict.fromkeys(self._split_tasks(self.tasks)))
+        added = False
+        for token, task_str in self.feature_task_sets:
+            if normalize_feature_token(str(token)) not in declared:
+                continue
+            for task in self._split_tasks(task_str):
+                if task not in resolved:
+                    resolved.append(task)
+                    added = True
+        return ",".join(resolved) if added else self.tasks
+
+    @staticmethod
+    def _split_tasks(task_str: str) -> list[str]:
+        return [t.strip() for t in (task_str or "").split(",") if t.strip()]
 
     @classmethod
     def from_yaml_file(cls, config_path: Path) -> "AccuracyEvalConfig":

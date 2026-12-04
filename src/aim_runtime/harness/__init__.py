@@ -18,9 +18,20 @@ The entrypoint CLI discovers the active harness via
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+
+from pydantic import TypeAdapter
+
+from aim_common import normalize_feature_token
+
+if TYPE_CHECKING:
+    from aim_common.object_model import Modality
+
+# A quoted ``"false"`` in a ``--config`` YAML must not read as a truthy string.
+_FEATURE_OVERRIDE = TypeAdapter(bool)
 
 # ---------------------------------------------------------------------------
 # Result types
@@ -79,12 +90,20 @@ class CheckInfo:
           no manual scope conditionals.
        3. ``benchmark`` and ``evaluate`` are unaffected (they always run all
           their checks regardless of scope).
+
+    ``applies_to`` names the profile modalities the check runs for; ``None`` means
+    every modality. A check that does not apply to the profile is neither run nor
+    reported.
     """
 
     name: str
     result_type: CheckResultType
     scope: CheckScope
     description: str
+    applies_to: frozenset[Modality] | None = None
+
+    def applies(self, modality: Modality) -> bool:
+        return self.applies_to is None or modality in self.applies_to
 
 
 @dataclass
@@ -93,8 +112,11 @@ class CheckResult:
 
     ``warnings`` carries observations that are worth surfacing but must not fail
     the run — e.g. a model that declines to call a tool it was offered. ``skipped``
-    marks a check that never ran (an undeclared capability, a missing validator);
-    skipped checks are excluded from the pass/fail verdict.
+    marks a check that never ran (an undeclared feature, a missing validator);
+    skipped checks are excluded from the pass/fail verdict. ``skip_reason``
+    distinguishes *why* a check was skipped: ``"not_declared"`` means the profile
+    never claimed the feature (an explicitly unvalidated capability, not a pass),
+    so reports can render it distinctly.
     """
 
     name: str
@@ -104,10 +126,45 @@ class CheckResult:
     detail: str = ""
     warnings: list[str] = field(default_factory=list)
     skipped: bool = False
+    skip_reason: str | None = None
     gating: bool = True
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CheckResult:
+        """Rebuild a check from one entry of :meth:`HarnessResult.to_dict`.
 
-# Constructors for the three PASS_FAIL outcomes every harness reports. Plain
+        Raises ``ValueError`` when a field is missing or has the wrong JSON type.
+        Booleans are checked strictly so ``"false"`` or ``1`` never reads as a verdict.
+        """
+        warnings = data.get("warnings", [])
+        if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+            raise ValueError("check field 'warnings' must be a list of strings")
+        return cls(
+            name=_require_type(data, "name", str),
+            result_type=CheckResultType(_require_type(data, "result_type", str)),
+            success=_require_type(data, "success", bool),
+            value=data.get("value"),
+            detail=_require_type(data, "detail", str, ""),
+            warnings=list(warnings),
+            skipped=_require_type(data, "skipped", bool, False),
+            gating=_require_type(data, "gating", bool, True),
+        )
+
+
+_MISSING: Any = object()
+_T = TypeVar("_T")
+
+
+def _require_type(data: Mapping[str, Any], key: str, expected: type[_T], default: _T = _MISSING) -> _T:
+    value = data.get(key, default)
+    if value is _MISSING:
+        raise ValueError(f"missing required field {key!r}")
+    if not isinstance(value, expected):
+        raise ValueError(f"field {key!r} must be {expected.__name__}, got {type(value).__name__}")
+    return value
+
+
+# Constructors for the PASS_FAIL outcomes every harness reports. Plain
 # functions rather than CheckResult classmethods because a ``skipped``
 # classmethod would shadow the field of the same name.
 
@@ -131,6 +188,23 @@ def skipped(name: str, detail: str, *, gating: bool = True) -> CheckResult:
     return CheckResult(name, CheckResultType.PASS_FAIL, True, None, detail, skipped=True, gating=gating)
 
 
+def not_declared(name: str, feature: str) -> CheckResult:
+    """A check skipped because the profile does not declare ``feature``.
+
+    Distinct from :func:`skipped` so the report can show the capability as
+    explicitly unvalidated rather than letting it read as a pass.
+    """
+    return CheckResult(
+        name,
+        CheckResultType.PASS_FAIL,
+        True,
+        None,
+        f"Profile does not declare the {feature} feature",
+        skipped=True,
+        skip_reason="not_declared",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Harness config & aggregate result
 # ---------------------------------------------------------------------------
@@ -141,6 +215,19 @@ def skipped(name: str, detail: str, *, gating: bool = True) -> CheckResult:
 #: Shared between ``entrypoint.py`` (writer) and each harness (reader) so the
 #: key can't drift between the two call sites.
 STARTUP_READY_TIME_SECONDS_KEY = "startup_ready_time_seconds"
+
+#: ``HarnessConfig.extra`` key under which the CLI hands a harness the
+#: :class:`ServerControl` of a model server it started itself. Absent when the
+#: service belongs to someone else (``--service-url``).
+SERVER_CONTROL_KEY = "server_control"
+
+
+class ServerControl(Protocol):
+    """A model server the CLI owns and may restart under a different environment."""
+
+    def restart(self, env: Mapping[str, str]) -> str:
+        """Stop the server, start it again with ``env`` added, wait until ready, return its URL."""
+        ...
 
 
 @dataclass
@@ -183,19 +270,43 @@ class HarnessConfig:
             return self.profile[key]
         return default
 
-    def has_capability(self, name: str) -> bool:
-        """Return whether the profile declares support for a capability.
+    def has_feature(self, name: str) -> bool:
+        """Return whether the profile declares ``name`` in ``metadata.features``.
 
-        Reads ``metadata.capabilities.<name>`` (all flags default to ``False``),
-        so checks for a capability the profile never claimed can be skipped
-        rather than failed. A ``--config`` entry of the same name wins, which is
-        how CI overrides the profile flag (e.g. ``REASONING_ENABLED``).
+        A check for a feature the profile never claimed can be reported as
+        explicitly unvalidated rather than failed. Tokens are normalized so a
+        snake_case lookup (``tool_calling``) matches its kebab-case token
+        (``tool-calling``). A ``--config`` entry of the same name (either
+        spelling) wins, which is how CI forces a check on (e.g.
+        ``REASONING_ENABLED``).
         """
-        if name in self.extra:
-            return bool(self.extra[name])
+        canonical = normalize_feature_token(name)
+        for key in (name, canonical, canonical.replace("-", "_")):
+            if key in self.extra:
+                return _FEATURE_OVERRIDE.validate_python(self.extra[key])
         metadata = self.profile.get("metadata") or {}
-        capabilities = metadata.get("capabilities") or {}
-        return bool(capabilities.get(name, False))
+        features = metadata.get("features") or []
+        return any(normalize_feature_token(str(feature)) == canonical for feature in features)
+
+    def has_capability(self, name: str) -> bool:
+        """Deprecated alias for :meth:`has_feature`.
+
+        ``capabilities`` was retired in favour of ``metadata.features``. Kept
+        because ``has_capability`` is the name published in the harness skill
+        doc; new code should call :meth:`has_feature`.
+        """
+        return self.has_feature(name)
+
+    @property
+    def modality(self) -> Modality:
+        """The pooling task ``metadata.features`` declares, or ``generate``.
+
+        Read from the raw profile like :meth:`has_feature`, so it never raises.
+        """
+        from aim_common.object_model import Modality
+
+        metadata = self.profile.get("metadata") or {}
+        return Modality.from_features(metadata.get("features") or [])
 
 
 @dataclass
@@ -221,6 +332,7 @@ class HarnessResult:
                     "detail": c.detail,
                     "warnings": list(c.warnings),
                     "skipped": c.skipped,
+                    "skip_reason": c.skip_reason,
                     "gating": c.gating,
                 }
                 for c in self.checks
@@ -228,6 +340,24 @@ class HarnessResult:
             "metrics": self.metrics,
             "artifacts": self.artifacts,
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> HarnessResult:
+        """Rebuild a result from :meth:`to_dict` output, e.g. a parsed ``validate_results.json``.
+
+        Raises ``ValueError`` when the payload does not match the ``to_dict`` contract.
+        """
+        checks = _require_type(data, "checks", list, [])
+        if not all(isinstance(check, Mapping) for check in checks):
+            raise ValueError("every entry in 'checks' must be an object")
+        artifacts = _require_type(data, "artifacts", list, [])
+        return cls(
+            success=_require_type(data, "success", bool),
+            summary=_require_type(data, "summary", str),
+            checks=[CheckResult.from_dict(check) for check in checks],
+            metrics=dict(_require_type(data, "metrics", dict, {})),
+            artifacts=[str(artifact) for artifact in artifacts],
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -161,14 +161,7 @@ The columns should be read as follows:
 
 See the [deployment guide](DEPLOYMENT.md) for Docker and Kubernetes instructions.
 
-
 # Terms of Use
 
-
 This AIM can be used in accordance with the following licenses: Apache-2.0, MIT.
-
-
-
 This model does not require a Hugging Face authentication.
-
-

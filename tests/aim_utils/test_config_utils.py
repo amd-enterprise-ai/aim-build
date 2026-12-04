@@ -25,6 +25,7 @@ from aim_utils.config_utils import (
     EvaluationDepsMixin,
     Initializer,
     cli,
+    dockerfile_installs_aiter_kernels,
     get_canonical_name,
     normalize_base_image_targets,
     resolve_ci_base_image_targets,
@@ -99,9 +100,9 @@ ACCELERATOR_CASES = [
             "expected_canonical_repository": "aim-epyc-base",
             "expected_public_repository": "aim-epyc-base",  # Same as canonical
             "expected_dockerfile": "docker/Dockerfile.aim-epyc-base",
-            "expected_run_validation": True,
-            "expected_model_service_validation_supported": True,
-            "expected_integration_validation_supported": True,
+            "expected_run_validation": False,
+            "expected_model_service_validation_supported": False,
+            "expected_integration_validation_supported": False,
             "expected_upstream_image_ref": "docker.io/amdih/zendnn_zentorch:vllm_v0.15.1_zentorch_v5.2.0_ubuntu22.04_r5.2_rc3",
         },
     ),
@@ -1748,3 +1749,23 @@ class TestValidateDeclaredDockerfile:
         result = runner.invoke(cli, ["validate", str(self._config(tmp_path, "docker/Dockerfile.aim"))])
 
         assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "dockerfile_text, expected",
+    [
+        ("FROM x\nCOPY docker/aiter-jit-prebuilt/kernels/ /workspace/aiter-jit-prebuilt/\n", True),
+        ("FROM x\nCOPY --chown=1000 docker/aiter-jit-prebuilt/kernels /workspace/aiter-jit-prebuilt/\n", True),
+        ("FROM x\n# COPY docker/aiter-jit-prebuilt/kernels/ /workspace/aiter-jit-prebuilt/\n", False),
+        ("FROM x\nCOPY src/ /workspace/src/\n", False),
+    ],
+)
+def test_dockerfile_installs_aiter_kernels_reads_a_base_leaf_dockerfile(tmp_path, dockerfile_text, expected):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(dockerfile_text)
+    assert dockerfile_installs_aiter_kernels(str(dockerfile), "instinct") is expected
+
+
+def test_dockerfile_installs_aiter_kernels_for_the_shared_base_and_not_a_missing_file(tmp_path):
+    assert dockerfile_installs_aiter_kernels("docker/Dockerfile.aim-instinct-base", "instinct") is True
+    assert dockerfile_installs_aiter_kernels(str(tmp_path / "missing" / "Dockerfile"), "instinct") is False

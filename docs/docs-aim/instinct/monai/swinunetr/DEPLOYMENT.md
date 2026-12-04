@@ -351,7 +351,7 @@ print(response.json()["output"]["output_path"])
 
 ```json
 {
-  "model": "MONAI/swin_unetr_btcv_segmentation",
+  "model": "monai/swinunetr",
   "output": {
     "output_path": "/workspace/output/abdomen_001/abdomen_001_trans.nii.gz"
   },
@@ -383,7 +383,7 @@ of the 13 segmented organs:
   "object": "list",
   "data": [
     {
-      "id": "MONAI/swin_unetr_btcv_segmentation",
+      "id": "monai/swinunetr",
       "object": "model",
       "owned_by": "MONAI",
       "channel_def": {
@@ -396,7 +396,7 @@ of the 13 segmented organs:
         "6": "Liver",
         "7": "Stomach",
         "8": "Aorta",
-        "9": "IVC",
+        "9": "inferior vena cava",
         "10": "Portal and Splenic Veins",
         "11": "Pancreas",
         "12": "Right adrenal gland",

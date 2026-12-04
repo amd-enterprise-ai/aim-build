@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""The mode switch (BOLTZ2_MODE), the affinity request checks and the weights each mode needs."""
+"""The mode switch (BOLTZ2_MODE) and the affinity request checks."""
 
 from __future__ import annotations
 
@@ -47,209 +47,18 @@ def test_an_unknown_mode_stops_the_start_up_and_lists_the_valid_values(mode):
 
 
 # --------------------------------------------------------------------------- #
-# Weights
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize(
-    ("mode", "files", "present"),
-    [
-        ("structure", ["boltz2_conf.ckpt"], True),
-        ("structure", ["boltz2_aff.ckpt"], False),
-        ("affinity", ["boltz2_conf.ckpt"], False),
-        ("affinity", ["boltz2_conf.ckpt", "boltz2_aff.ckpt"], True),
-    ],
-)
-def test_assets_present_asks_only_for_the_checkpoints_of_the_mode(tmp_path, mode, files, present):
-    (tmp_path / "mols").mkdir()
-    for name in files:
-        (tmp_path / name).write_text("x")
-    assert runner.assets_present(tmp_path, mode) is present
-
-
-def _fake_downloads(monkeypatch, tmp_path):
-    """Replace upstream's URLs and ``urlretrieve``; return the list of fetched URLs."""
-    import sys
-    import tarfile
-    import types
-    import urllib.request
-
-    main = types.ModuleType("boltz.main")
-    main.MOL_URL = "https://example.test/mols.tar"
-    main.BOLTZ2_URL_WITH_FALLBACK = ["https://example.test/conf.ckpt"]
-    main.BOLTZ2_AFFINITY_URL_WITH_FALLBACK = ["https://example.test/aff.ckpt"]
-    monkeypatch.setitem(sys.modules, "boltz", types.ModuleType("boltz"))
-    monkeypatch.setitem(sys.modules, "boltz.main", main)
-
-    source = tmp_path / "source"
-    (source / "mols").mkdir(parents=True)
-    (source / "mols" / "ALA.pkl").write_text("x")
-    fetched = []
-
-    def urlretrieve(url, filename):
-        fetched.append(url)
-        if url.endswith("mols.tar"):
-            with tarfile.open(filename, "w") as tar:
-                tar.add(source / "mols", arcname="mols")
-        else:
-            open(filename, "w").write("x")
-
-    monkeypatch.setattr(urllib.request, "urlretrieve", urlretrieve)
-    return fetched
-
-
-@pytest.mark.parametrize(
-    ("mode", "checkpoints"),
-    [
-        ("structure", ["boltz2_conf.ckpt"]),
-        ("affinity", ["boltz2_conf.ckpt", "boltz2_aff.ckpt"]),
-    ],
-)
-def test_each_mode_downloads_only_the_checkpoints_it_loads(tmp_path, monkeypatch, mode, checkpoints):
-    fetched = _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    runner.ensure_boltz2_assets(cache, mode)
-    assert sorted(p.name for p in cache.glob("*.ckpt")) == sorted(checkpoints)
-    assert (cache / "mols").is_dir()
-    assert len(fetched) == 1 + len(checkpoints)
-    assert runner.assets_present(cache, mode)
-
-
-def test_a_staged_cache_without_the_mols_archive_fetches_no_archive(tmp_path, monkeypatch):
-    fetched = _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    (cache / "mols").mkdir(parents=True)
-    runner.ensure_boltz2_assets(cache, "structure")
-    assert fetched == ["https://example.test/conf.ckpt"]
-    assert not (cache / "mols.tar").exists()
-
-
-def _staged_archive(cache, add_members):
-    import io
-    import tarfile
-
-    cache.mkdir()
-    with tarfile.open(cache / "mols.tar", "w") as tar:
-        info = tarfile.TarInfo("mols/ALA.pkl")
-        info.size = 1
-        tar.addfile(info, io.BytesIO(b"x"))
-        add_members(tar)
-
-
-def test_the_mols_archive_extracts_its_regular_members(tmp_path, monkeypatch):
-    _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    _staged_archive(cache, lambda tar: None)
-    runner.ensure_boltz2_assets(cache, "structure")
-    assert (cache / "mols" / "ALA.pkl").read_bytes() == b"x"
-    assert not list(cache.glob(".mols-*"))
-
-
-def _traversal(tar):
-    import io
-    import tarfile
-
-    info = tarfile.TarInfo("../outside.txt")
-    info.size = 1
-    tar.addfile(info, io.BytesIO(b"x"))
-
-
-def _outside_symlink(tar):
-    import tarfile
-
-    info = tarfile.TarInfo("mols/link")
-    info.type = tarfile.SYMTYPE
-    info.linkname = "../../outside.txt"
-    tar.addfile(info)
-
-
-@pytest.mark.parametrize("add_members", [_traversal, _outside_symlink])
-def test_a_mols_archive_member_outside_the_cache_is_refused(tmp_path, monkeypatch, add_members):
-    import tarfile
-
-    _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    _staged_archive(cache, add_members)
-    with pytest.raises(tarfile.FilterError):
-        runner.ensure_boltz2_assets(cache, "structure")
-    assert not (tmp_path / "outside.txt").exists()
-    assert not (cache / "mols").exists()
-    assert not list(cache.glob(".mols-*"))
-
-    _staged_archive(tmp_path / "cache2", lambda tar: None)
-    (cache / "mols.tar").write_bytes((tmp_path / "cache2" / "mols.tar").read_bytes())
-    runner.ensure_boltz2_assets(cache, "structure")
-    assert (cache / "mols" / "ALA.pkl").read_bytes() == b"x"
-    assert not list(cache.glob(".mols-*"))
-
-
-def test_a_stale_staging_directory_is_removed_by_the_next_extraction(tmp_path, monkeypatch):
-    _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    _staged_archive(cache, lambda tar: None)
-    (cache / ".mols-stale").mkdir()
-    (cache / ".mols-stale" / "part").write_text("x")
-    runner.ensure_boltz2_assets(cache, "structure")
-    assert not list(cache.glob(".mols-*"))
-
-
-def test_an_archive_without_a_mols_directory_is_refused(tmp_path, monkeypatch):
-    import io
-    import tarfile
-
-    _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    with tarfile.open(cache / "mols.tar", "w") as tar:
-        info = tarfile.TarInfo("other/ALA.pkl")
-        info.size = 1
-        tar.addfile(info, io.BytesIO(b"x"))
-    with pytest.raises(RuntimeError, match="no 'mols/' directory"):
-        runner.ensure_boltz2_assets(cache, "structure")
-    assert not (cache / "mols").exists()
-    assert not list(cache.glob(".mols-*"))
-
-
-def test_an_absolute_mols_archive_member_stays_inside_the_cache(tmp_path, monkeypatch):
-    import io
-    import tarfile
-
-    def absolute(tar):
-        info = tarfile.TarInfo(str(tmp_path / "outside.txt"))
-        info.size = 1
-        tar.addfile(info, io.BytesIO(b"x"))
-
-    _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    _staged_archive(cache, absolute)
-    runner.ensure_boltz2_assets(cache, "structure")
-    assert not (tmp_path / "outside.txt").exists()
-
-
-def test_a_second_download_run_fetches_nothing(tmp_path, monkeypatch):
-    fetched = _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    runner.ensure_boltz2_assets(cache, "affinity")
-    fetched.clear()
-    runner.ensure_boltz2_assets(cache, "affinity")
-    assert fetched == []
-
-
-def test_a_structure_cache_gets_the_affinity_checkpoint_when_the_mode_changes(tmp_path, monkeypatch):
-    fetched = _fake_downloads(monkeypatch, tmp_path)
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    runner.ensure_boltz2_assets(cache, "structure")
-    fetched.clear()
-    runner.ensure_boltz2_assets(cache, "affinity")
-    assert fetched == ["https://example.test/aff.ckpt"]
-
-
-# --------------------------------------------------------------------------- #
 # Request checks
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("mode", ["structure", "affinity"])
+def test_a_property_with_another_key_passes_the_request_checks_and_reaches_boltz(monkeypatch, mode):
+    monkeypatch.setattr(service_mod.CONFIG, "mode", mode)
+    properties = [{"solubility": {"target": "water"}}]
+    request = _request(properties=properties)
+    assert not service_mod.has_affinity_property(request.properties)
+    service_mod.Boltz2Prediction.inner._check_request(request)  # noqa: SLF001
+    assert runner.build_boltz_schema(request.sequences, properties=request.properties)["properties"] == properties
 
 
 def test_structure_mode_refuses_an_affinity_property(monkeypatch):

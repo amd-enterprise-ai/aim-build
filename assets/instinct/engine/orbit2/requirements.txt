@@ -1,0 +1,73 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# ORBIT-2 AIM (ORNL Res_Slim_ViT deterministic climate downscaling) — Layer-1
+# Python deps. Fully pinned for reproducible installs on
+# rocm/pytorch:rocm7.0.2_ubuntu24.04_py3.12_pytorch_release_2.8.0.
+# torch/torchvision/triton == pins match the base +rocm7.0.2 wheels (PEP 440);
+# pip leaves the preinstalled ROCm stack in place.
+#
+# Packages the AIM runtime also pins (requirements/requirements.txt and
+# requirements/instinct-requirements.txt) stay at the runtime's versions: the
+# base installs those on top of this layer and fails its build on `pip check`.
+#
+# The upstream package (climate_learn) is VENDORED into the build context and
+# put on sys.path via a .pth drop — it publishes no wheel and a Layer-1 build
+# must reproduce offline. So this file carries only what `import climate_learn`
+# needs at IMPORT time, plus the serving stack.
+#
+# xFormers is not a dependency. Serving uses torch SDPA (FusedAttn.DEFAULT).
+# The vendored CK arm imports xFormers only if that option is selected.
+#
+# Re-freeze from `docker run --rm <image> pip freeze` after the first
+# validated Layer-1 build.
+# See docs/aim_conventions.md#dependency-pinning.
+
+# Direct dependencies:
+torch==2.8.0
+torchvision==0.23.0
+triton==3.4.0
+
+# Serving engine — the base does not ship bentoml. Pydantic is imported by
+# service.py; bentoml would pull it anyway, but an unpinned overlay must not
+# decide the version.
+bentoml==1.4.39
+pydantic==2.14.2
+# Model stack — upstream's exact pin for timm; the rest are the resolved
+# versions of the previous ranges.
+timm==0.9.2
+einops==0.8.2
+pytorch-lightning==2.6.6
+# Import-only training/eval stack pulled in by climate_learn.metrics.
+torchmetrics==1.9.0
+lpips==0.1.4
+# Import-only plotting/analysis stack pulled in by climate_learn.utils.visualize.
+matplotlib==3.11.2
+scikit-image==0.26.0
+scipy==1.18.1
+# Import-only: climate_learn.data.download imports cdsapi at module scope.
+cdsapi==0.7.7
+# Import-only: climate_learn.data.itermodule imports mpi4py at module scope.
+mpi4py==4.1.2
+# Scientific-array I/O for the weather pack (data_utils.save_netcdf and the
+# real input_netcdf_b64 path). xarray stays below 2026.4, which changed
+# Dataset construction behavior used by this service.
+xarray==2026.2.0
+netcdf4==1.7.4
+# Runtime weight resolution from HuggingFace (weightless image).
+huggingface_hub==1.31.0
+# Transitive dependencies the AIM runtime also pins. Unpinned, they resolve
+# to whatever is newest at build time, and the base then reinstalls them.
+certifi==2026.10.18
+click==8.5.0
+filelock==4.2.8
+packaging==26.3
+tqdm==4.70.1
+typing-inspection==0.4.4
+# WeatherBench 2 fixture bake at Layer-1 (anonymous GCS). Inference does not
+# open Zarr; these stay pinned so SKIP_EVAL_FIXTURES=0 builds are reproducible.
+gcsfs==2026.8.0
+fsspec==2026.9.0
+zarr==2.18.7
+numcodecs==0.15.1

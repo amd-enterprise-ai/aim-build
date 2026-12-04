@@ -1,0 +1,34 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# torch, torchvision and torchaudio come from the rocm/pytorch base image and
+# must not be listed; the Dockerfile checks that their +rocm builds survived the
+# install. MatterSim itself is installed by the Dockerfile from a pinned commit
+# with --no-deps, so only the packages its inference path imports are listed
+# here; its training, phonon, MD and cloud-storage dependencies are left out.
+# Versions match `pip freeze` of the engine image built from this file.
+
+# Serving engine. Must stay >= 1.4.8, where bentoml.use_arguments() was added.
+bentoml==1.4.39
+# anyio and pydantic must match the AIM runtime's pins, which the base installs last.
+anyio==4.16.0
+pydantic==2.14.2
+
+# MatterSim's inference and relaxation path.
+ase==3.29.0
+deprecated==3.0.1
+e3nn==0.6.0
+loguru==0.8.0
+numpy==2.5.4
+opt-einsum-fx==0.1.4
+requests==2.34.2
+scikit-learn==1.9.1
+torch-ema==0.3
+torch-geometric==2.8.1
+torch-runstats==0.2.0
+torchmetrics==1.9.0
+tqdm==4.70.1
+
+# CIF and POSCAR parsing and CIF output.
+pymatgen==2026.10.24

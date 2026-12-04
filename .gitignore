@@ -215,7 +215,7 @@ __marimo__/
 
 # Other
 .archive/
-.github/copilot-cli/node_modules/
+ci/copilot-cli/node_modules/
 
 # CI logs
 logs/

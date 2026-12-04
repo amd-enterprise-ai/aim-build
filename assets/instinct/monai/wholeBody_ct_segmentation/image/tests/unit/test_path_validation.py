@@ -49,6 +49,8 @@ def _stub_heavy_deps():
     bentoml_mod = _make_module("bentoml")
     bentoml_mod.service = lambda *a, **kw: (lambda cls: cls)
     bentoml_mod.api = lambda *a, **kw: (lambda fn: fn)
+    bentoml_mod.use_arguments = lambda model: model(port=0)
+    bentoml_mod.asgi_app = lambda *a, **kw: (lambda cls: cls)
     exceptions_mod = _make_module("bentoml.exceptions")
     exceptions_mod.InvalidArgument = type("InvalidArgument", (Exception,), {})
     bentoml_mod.exceptions = exceptions_mod

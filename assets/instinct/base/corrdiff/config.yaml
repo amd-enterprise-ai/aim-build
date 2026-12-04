@@ -1,0 +1,25 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Base image for CorrDiff: the AIM runtime and the CorrDiff harness on top of the
+# engine image at assets/instinct/engine/corrdiff/. Published as
+# aim-instinct-corrdiff-base.
+#
+# base_image is the engine image this builds FROM, at its release tag.
+base_image:
+  registry_host: docker.io
+  base_registry_namespace: silogenai
+  base_repository: aim-instinct-engine-corrdiff
+  base_tag: "2026.26.0"
+specialized: true
+
+dockerfile: assets/instinct/base/corrdiff/Dockerfile
+
+templates:
+  readme: docs/templates/README.md
+  deployment: docs/templates/DEPLOYMENT.bentoml.md
+# The base serves nothing until the CorrDiff model image adds its profiles,
+# so it is not rendered as a standalone AIM document.
+docs:
+  standalone: false

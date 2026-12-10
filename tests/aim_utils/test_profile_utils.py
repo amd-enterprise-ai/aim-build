@@ -417,6 +417,18 @@ class TestProfileManagerFactoryMethods:
         assert isinstance(all_profiles, list)
 
 
+def test_for_root_returns_every_base_profile():
+    """check-metadata and CI profile validation see the profiles of every base target, even when
+    several targets serve one engine (``sglang-gfx942`` and ``sglang-gfx950``)."""
+    assets = Path(__file__).resolve().parents[2] / "assets"
+    base_profiles = set(assets.glob("*/base/**/profiles/**/*.yaml"))
+
+    missing = base_profiles - set(ProfileManager.for_root(assets).get_yamls())
+
+    assert base_profiles
+    assert sorted(missing) == []
+
+
 class TestProfileMutationCommandsAssetsPathOptional:
     """
     Regression tests: rename-key/update-value/copy-value must support omitting
@@ -524,7 +536,14 @@ class TestCheckProfileMetadataModality:
     @classmethod
     def _errors(cls, tmp_path, engine_args, **metadata):
         profile_path = tmp_path / "vllm-mi300x-fp16-tp1-throughput.yaml"
-        profile_path.write_text(yaml.safe_dump({"metadata": {**cls.METADATA, **metadata}, "engine_args": engine_args}))
+        profile = {
+            "aim_id": "org/model",
+            "model_id": "org/model",
+            "metadata": {**cls.METADATA, **metadata},
+            "engine_args": engine_args,
+            "env_vars": {},
+        }
+        profile_path.write_text(yaml.safe_dump(profile))
         manager = MagicMock()
         manager.get_yamls.return_value = [profile_path]
         with patch.object(ProfileManager, "for_optional_path", return_value=manager):
@@ -538,3 +557,123 @@ class TestCheckProfileMetadataModality:
 
     def test_generation_profile_passes(self, tmp_path):
         assert self._errors(tmp_path, {"max-model-len": 4096}) == 0
+
+
+class TestCheckMetadataProfileContent:
+    """check-metadata validates the whole profile: the runtime schema and the capability checks."""
+
+    @staticmethod
+    def _general_profile(engine: str, accelerator: str = "MI300X", **extra) -> dict:
+        profile = {
+            "metadata": {
+                "accelerator_count": 1,
+                "accelerator_model": accelerator,
+                "accelerator_type": "gpu",
+                "engine": engine,
+                "metric": "latency",
+                "precision": "fp16",
+                "type": "general",
+            },
+            "engine_args": {},
+            "env_vars": {},
+        }
+        profile.update(extra)
+        return profile
+
+    @staticmethod
+    def _write(assets: Path, name: str, profile: dict) -> None:
+        path = assets / "base" / "profiles" / "general" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(profile), encoding="utf-8")
+
+    def test_sglang_profile_passes(self, tmp_path):
+        assets = tmp_path / "instinct"
+        self._write(assets, "sglang-mi300x-fp16-tp1-latency.yaml", self._general_profile("sglang"))
+        assert _check_profile_metadata(str(assets)) == 0
+
+    def test_missing_engine_args_fails(self, tmp_path):
+        assets = tmp_path / "instinct"
+        profile = self._general_profile("vllm")
+        del profile["engine_args"]
+        self._write(assets, "vllm-mi300x-fp16-tp1-latency.yaml", profile)
+        assert _check_profile_metadata(str(assets)) == 1
+
+    def test_aiter_on_a_cpu_profile_fails(self, tmp_path):
+        assets = tmp_path / "instinct"
+        profile = self._general_profile("vllm", "EPYC_9965", env_vars={"VLLM_ROCM_USE_AITER": "1"})
+        profile["metadata"]["accelerator_type"] = "cpu"
+        self._write(assets, "vllm-epyc_9965-fp16-tp1-latency.yaml", profile)
+        assert _check_profile_metadata(str(assets)) == 1
+
+    def test_sglang_profile_for_a_gpu_without_an_image_fails(self, tmp_path):
+        assets = tmp_path / "instinct"
+        self._write(assets, "sglang-mi250x-fp16-tp1-latency.yaml", self._general_profile("sglang", "MI250X"))
+        assert _check_profile_metadata(str(assets)) == 1
+
+    def test_vllm_variable_in_an_sglang_profile_fails(self, tmp_path):
+        assets = tmp_path / "instinct"
+        profile = self._general_profile("sglang", env_vars={"VLLM_ROCM_USE_AITER": "1"})
+        self._write(assets, "sglang-mi300x-fp16-tp1-latency.yaml", profile)
+        assert _check_profile_metadata(str(assets)) == 1
+
+    def test_metadata_mismatch_is_still_reported_with_a_content_error(self, tmp_path):
+        assets = tmp_path / "instinct"
+        self._write(assets, "vllm-mi250x-fp16-tp1-latency.yaml", self._general_profile("sglang", "MI250X"))
+        assert _check_profile_metadata(str(assets)) == 2
+
+    @staticmethod
+    def _write_sglang_gfx950_base(assets: Path, accelerator: str) -> None:
+        """A gfx950 SGLang base target, on a ``-mi35x`` upstream tag, with one general profile for ``accelerator``."""
+        base = assets / "base" / "sglang-gfx950"
+        (base / "config").mkdir(parents=True)
+        (base / "config.yaml").write_text(
+            "base_image:\n"
+            "  base_registry_namespace: lmsysorg\n"
+            "  base_repository: sglang-rocm\n"
+            "  base_tag: v0.5.22-rocm10-mi35x-20261028\n"
+            "  registry_host: docker.io\n"
+            "templates:\n"
+            "  deployment: docs/templates/DEPLOYMENT.md\n"
+            "  readme: docs/templates/README.md\n",
+            encoding="utf-8",
+        )
+        (base / "config" / "engines.yaml").write_text(
+            "sglang:\n  launch: sglang serve --model-type llm\n", encoding="utf-8"
+        )
+        general = base / "profiles" / "general"
+        general.mkdir(parents=True)
+        name = f"sglang-{accelerator.lower()}-fp16-tp1-latency.yaml"
+        (general / name).write_text(
+            yaml.safe_dump(TestCheckMetadataProfileContent._general_profile("sglang", accelerator))
+        )
+
+    def test_a_single_architecture_base_passes_with_profiles_of_its_architecture(self, tmp_path):
+        assets = tmp_path / "instinct"
+        self._write_sglang_gfx950_base(assets, "MI355X")
+        assert _check_profile_metadata(str(assets)) == 0
+
+    def test_a_profile_for_another_architecture_in_a_single_architecture_base_fails(self, tmp_path, caplog):
+        assets = tmp_path / "instinct"
+        self._write_sglang_gfx950_base(assets, "MI300X")
+
+        assert _check_profile_metadata(str(assets)) == 1
+        assert "is built for gfx950 only, but profiles target gfx942" in caplog.text
+
+    @pytest.mark.parametrize("config", ["base_image: [unclosed\n", "base_image: 3\n"], ids=["bad-yaml", "bad-schema"])
+    def test_an_invalid_config_is_left_to_the_config_hook(self, tmp_path, config):
+        assets = tmp_path / "instinct"
+        self._write_sglang_gfx950_base(assets, "MI300X")
+        (assets / "base" / "sglang-gfx950" / "config.yaml").write_text(config, encoding="utf-8")
+
+        assert _check_profile_metadata(str(assets)) == 0
+
+    def test_another_failure_reading_the_config_is_raised(self, tmp_path, monkeypatch):
+        assets = tmp_path / "instinct"
+        self._write_sglang_gfx950_base(assets, "MI355X")
+        monkeypatch.setattr(
+            "aim_utils.profile_utils.BaseImageConfigFile.from_yaml_file",
+            lambda path: (_ for _ in ()).throw(RuntimeError("unexpected")),
+        )
+
+        with pytest.raises(RuntimeError, match="unexpected"):
+            _check_profile_metadata(str(assets))

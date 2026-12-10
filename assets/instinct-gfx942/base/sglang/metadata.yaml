@@ -1,0 +1,28 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Describes the base image itself, not any one model.
+org:
+  opencontainers:
+    image:
+      vendor: "AMD"
+      authors: "AMD"
+      licenses: "MIT"
+      description: "AIM base for LLMs served with SGLang on Instinct gfx942 GPUs (MI300X and MI325X)."
+      documentation: "https://github.com/amd-enterprise-ai/aim-build"
+      source: "https://github.com/amd-enterprise-ai/aim-build"
+com:
+  amd:
+    aim:
+      title: "AIM Base — SGLang for Instinct gfx942"
+      release:
+        notes: ""
+      description:
+        full: >
+          Adds the AIM runtime, SGLang general profiles for MI300X and MI325X, a CPU-only
+          vLLM benchmark client and the lm-eval backend to the lmsysorg/sglang-rocm
+          image built for gfx942 (a -mi30x tag). The image serves one engine,
+          sglang, and only profiles of the gfx942 architecture; select the model
+          at runtime with AIM_MODEL_ID. A model image on top supplies only its
+          profiles and AIM_ID.

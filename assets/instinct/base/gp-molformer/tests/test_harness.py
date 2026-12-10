@@ -149,7 +149,7 @@ class _Service(BaseHTTPRequestHandler):
 def service():
     handler = type("Handler", (_Service,), {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield types.SimpleNamespace(url="http://127.0.0.1:%d" % server.server_port, handler=handler)
     server.shutdown()
@@ -197,8 +197,11 @@ def test_wrong_model_id_fails_models_endpoint(service, monkeypatch):
     assert not checks["models_endpoint"].success
 
 
-def test_unreachable_service_skips_the_later_checks():
-    result = harness.GPMolFormerHarness().validate(_config("http://127.0.0.1:9", {CheckScope.OFFLINE}))
+def test_unreachable_service_skips_the_later_checks(monkeypatch):
+    monkeypatch.setattr(harness, "HEALTH_POLL_S", 0.05)
+    config = _config("http://127.0.0.1:9", {CheckScope.OFFLINE})
+    config.timeout_seconds = 1
+    result = harness.GPMolFormerHarness().validate(config)
     checks = _by_name(result)
     assert not result.success
     assert not checks["service_health"].success

@@ -230,7 +230,7 @@ def service(tmp_path, input_dir, decode):
         port = s.getsockname()[1]
     handler = type("Handler", (_Service,), {"output_dir": str(tmp_path / "out"), "seen": []})
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield handler, "http://127.0.0.1:%d" % port
     server.shutdown()

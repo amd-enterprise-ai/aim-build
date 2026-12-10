@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import importlib
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
 from pydantic import model_validator
@@ -402,6 +403,11 @@ class VllmEngine(BaseEngine):
     def validate_env_vars(cls, env_vars: dict[str, str], source: str = "") -> None:
         """Validate ``VLLM_*`` env vars against vLLM's known environment registry."""
         validate_vllm_env_vars(env_vars, source=source)
+
+    @classmethod
+    def choice_constraint(cls, choices: Sequence[str]) -> dict[str, Any]:
+        """vLLM's ``structured_outputs`` choice, on the request body itself."""
+        return {"structured_outputs": {"choice": list(choices)}}
 
     def _runtime_lora_updating(self, profile: "Profile | None") -> bool:
         """Whether this serve uses vLLM runtime LoRA add/remove (resolver + watcher).

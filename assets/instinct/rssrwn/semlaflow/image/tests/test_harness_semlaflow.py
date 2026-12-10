@@ -69,7 +69,7 @@ def stub():
             self._send(200, {"smiles": state.smiles, "n_molecules": n, "elapsed_s": 0.1})
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     state.url = f"http://127.0.0.1:{server.server_port}"  # type: ignore[attr-defined]
     yield state

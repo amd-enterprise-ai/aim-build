@@ -352,6 +352,16 @@ The `AIMRuntime` class orchestrates the complete workflow, coordinating profile 
 
 The runtime provides fine-grained logging control through `AIM_LOG_LEVEL_ROOT` and `AIM_LOG_LEVEL` environment variables. See Section 7 (Observability & Diagnostics) for complete logging configuration details.
 
+### 4.5 Engine hooks
+
+Each engine class (`src/aim_runtime/engines/`) can change three behaviours of the runtime. The defaults keep the behaviour every existing engine had:
+
+| Hook | Default | What an engine can change |
+|---|---|---|
+| `SIGNAL_PROCESS_GROUP` | `True`: the supervisor sends SIGTERM and SIGINT to the engine's whole process group | `False` for an engine that drains its requests and stops its own workers: the signal goes to the main process only. The group is still killed when the engine exits or overruns its grace period. |
+| `env_defaults(profile)` | No variables | Environment defaults for the profile, such as a build parallelism or a GPU architecture. `CommandGenerator` sets one only when neither the profile nor the container environment sets the variable. |
+| `choice_constraint(choices)` | No constraint, so the harness skips its constrained-choice check | The request fields that make a chat completion answer with exactly one of `choices`. vLLM uses `structured_outputs.choice`. |
+
 ## 5. Accelerator & GPU Capability Detection Layer
 
 `ProfileSelector` uses **`AcceleratorDetector`**, which delegates to **`GPUDetector`** when the accelerator type is GPU (default). **`GPUDetector`** implements AMD GPU detection and health monitoring using multiple methods to ensure robust visibility:
@@ -504,7 +514,7 @@ Recommended environment variables:
 | AIM_ACCELERATOR_TYPE | `gpu` (default) or `cpu` — selects GPU vs EPYC CPU detection (`GPUDetector` vs `EpycDetector`) for profile matching; `cpu` also drives core/cpuset-related env overrides at launch. |
 | AIM_ACCELERATOR_MODEL | Override detected accelerator model (e.g. GPU family). Deprecated alias: `AIM_GPU_MODEL`. |
 | AIM_ACCELERATOR_COUNT | Override accelerator count for tensor parallel (e.g. `1`, `2`, `4`, `8`; `auto`). Deprecated alias: `AIM_GPU_COUNT`. |
-| AIM_ENGINE | Engine key aligning with profile namespace (default: `vllm`). |
+| AIM_ENGINE | Engine key aligning with profile namespace (`vllm`, `vllm_omni`, `sglang`, `bentoml`). Default: the engine of the image. `--engine` overrides it. See [Engine selection](environment_variables.md#engine-selection-aim_engine). |
 | AIM_ENGINE_ARGS | JSON object of engine CLI overrides (merged after profile `engine_args`). |
 | AIM_METRIC | Optional metric to optimize for (e.g., `latency`, `throughput` ). |
 | AIM_PROFILE_ID | Optional explicit profile selection (skips heuristic). |

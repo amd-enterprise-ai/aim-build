@@ -14,7 +14,6 @@ from __future__ import annotations
 import importlib.util
 import socket
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
@@ -126,7 +125,7 @@ def _free_port() -> int:
 def test_health_check_passes_against_local_healthz(of3_harness_module):
     port = _free_port()
     server = HTTPServer(("127.0.0.1", port), _HealthzHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         harness = of3_harness_module.OpenFold3Harness()
@@ -138,8 +137,7 @@ def test_health_check_passes_against_local_healthz(of3_harness_module):
 
 def test_health_check_fails_on_dead_port(of3_harness_module):
     harness = of3_harness_module.OpenFold3Harness()
-    # Short timeout — we are intentionally pointing at a port nothing listens on.
-    assert harness.health_check(f"http://127.0.0.1:{_free_port()}", timeout_seconds=2) is False
+    assert harness.health_check(f"http://127.0.0.1:{_free_port()}", timeout_seconds=0.05) is False
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +166,7 @@ def _predict_handler(status: int, body: bytes, extra_headers: dict[str, str] | N
 def _run_predict_server(handler_cls) -> tuple[HTTPServer, threading.Thread, str]:
     port = _free_port()
     server = HTTPServer(("127.0.0.1", port), handler_cls)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     return server, thread, f"http://127.0.0.1:{port}"
 
@@ -263,17 +261,15 @@ class _SheddingHandler(BaseHTTPRequestHandler):
     """Stands in for the service's max-concurrency middleware.
 
     Admits up to ``in_flight`` overlapping requests and refuses the rest with
-    429, holding each admitted one long enough that the burst genuinely
-    overlaps — the same shape as the real semaphore.
+    429. A barrier holds responses until the whole burst arrives, modelling
+    overlap without an artificial sleep. ``_shed_burst`` builds a subclass per
+    test with fresh class state.
     """
 
-    in_flight = 3
-    # Long enough that the whole burst arrives while the first admissions are
-    # still held: too short and a second wave slips in, and the stub stops
-    # modelling a saturated limit.
-    hold_s = 2.0
-    _lock = threading.Lock()
-    _active = 0
+    in_flight: int
+    requests_barrier: threading.Barrier
+    _lock: threading.Lock
+    _active: int
 
     def do_POST(self):  # noqa: N802
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -281,6 +277,14 @@ class _SheddingHandler(BaseHTTPRequestHandler):
             admitted = type(self)._active < type(self).in_flight
             if admitted:
                 type(self)._active += 1
+        try:
+            type(self).requests_barrier.wait()
+        except threading.BrokenBarrierError:
+            if admitted:
+                with self._lock:
+                    type(self)._active -= 1
+            self.send_error(500, "request burst did not arrive together")
+            return
         if not admitted:
             self.send_response(429)
             self.send_header("Content-Type", "application/json")
@@ -288,7 +292,6 @@ class _SheddingHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error": "Too many requests"}')
             return
         try:
-            time.sleep(type(self).hold_s)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -302,9 +305,12 @@ class _SheddingHandler(BaseHTTPRequestHandler):
 
 
 def _run_threaded_predict_server(handler_cls) -> tuple[ThreadingHTTPServer, str]:
+    class BurstServer(ThreadingHTTPServer):
+        request_queue_size = 64
+
     port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler_cls)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = BurstServer(("127.0.0.1", port), handler_cls)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server, f"http://127.0.0.1:{port}"
 
 
@@ -319,22 +325,35 @@ def _shed_check(module, url, *, accelerator_count: int = 1, **cfg):
     return harness._overload_shed_check(url, config)
 
 
+def _shed_burst(module, *, in_flight: int, burst: int, **kwargs):
+    """Runs the overload check with ``burst`` requests against a server admitting ``in_flight``.
+
+    The barrier and ``overload_requests`` both come from ``burst``, so the
+    server releases responses exactly when the whole burst has arrived.
+    """
+    handler = type(
+        "Handler",
+        (_SheddingHandler,),
+        {
+            "in_flight": in_flight,
+            "requests_barrier": threading.Barrier(burst, timeout=2.0),
+            "_lock": threading.Lock(),
+            "_active": 0,
+        },
+    )
+    server, url = _run_threaded_predict_server(handler)
+    try:
+        return _shed_check(module, url, overload_requests=burst, **kwargs)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_overload_check_passes_when_the_excess_is_shed(of3_harness_module, monkeypatch):
     monkeypatch.delenv("OPENFOLD3_MAX_CONCURRENCY", raising=False)
     monkeypatch.setenv("AIM_ACCELERATOR_COUNT", "8")
 
-    class Handler(_SheddingHandler):
-        in_flight = 3
-        hold_s = 2.0
-        _lock = threading.Lock()
-        _active = 0
-
-    server, url = _run_threaded_predict_server(Handler)
-    try:
-        result = _shed_check(of3_harness_module, url, overload_requests=10)
-    finally:
-        server.shutdown()
-        server.server_close()
+    result = _shed_burst(of3_harness_module, in_flight=3, burst=10)
 
     assert result.success is True
     assert "3 accepted" in result.detail
@@ -349,18 +368,7 @@ def test_overload_check_passes_when_workers_fill_unevenly(of3_harness_module, mo
     """
     monkeypatch.delenv("OPENFOLD3_MAX_CONCURRENCY", raising=False)
 
-    class Handler(_SheddingHandler):
-        in_flight = 8
-        hold_s = 2.0
-        _lock = threading.Lock()
-        _active = 0
-
-    server, url = _run_threaded_predict_server(Handler)
-    try:
-        result = _shed_check(of3_harness_module, url, accelerator_count=4, overload_requests=13)
-    finally:
-        server.shutdown()
-        server.server_close()
+    result = _shed_burst(of3_harness_module, in_flight=8, burst=13, accelerator_count=4)
 
     assert result.success is True, result.detail
     assert "8 accepted" in result.detail
@@ -394,18 +402,7 @@ def test_overload_check_fails_when_nothing_is_shed(of3_harness_module, monkeypat
     monkeypatch.delenv("OPENFOLD3_MAX_CONCURRENCY", raising=False)
     monkeypatch.delenv("AIM_ACCELERATOR_COUNT", raising=False)
 
-    class Handler(_SheddingHandler):
-        in_flight = 100
-        hold_s = 0.05
-        _lock = threading.Lock()
-        _active = 0
-
-    server, url = _run_threaded_predict_server(Handler)
-    try:
-        result = _shed_check(of3_harness_module, url, overload_requests=10)
-    finally:
-        server.shutdown()
-        server.server_close()
+    result = _shed_burst(of3_harness_module, in_flight=100, burst=10)
 
     assert result.success is False
     assert "10 accepted" in result.detail

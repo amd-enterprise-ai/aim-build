@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 HEALTH_ENDPOINT = "/health"
 INFERENCE_ENDPOINT = "/v1/inference"
 MODELS_ENDPOINT = "/v1/models"
+HEALTH_POLL_S = 2.0
 
 # Per-request timeout for embedding calls when the caller does not pass one;
 # harness entry points forward ``HarnessConfig.timeout_seconds`` instead.
@@ -174,7 +175,8 @@ class SaProtHarness(ModelHarness):
             except (HTTPError, URLError, OSError):
                 # Service not up yet; retry until the deadline.
                 logger.debug("health check %s not ready at %s", HEALTH_ENDPOINT, service_url)
-            time.sleep(2.0)
+            # Capped so a short timeout_seconds doesn't overshoot the deadline by a full poll interval.
+            time.sleep(min(HEALTH_POLL_S, max(0.0, deadline - time.monotonic())))
         return False
 
     def validate(self, config: HarnessConfig) -> HarnessResult:

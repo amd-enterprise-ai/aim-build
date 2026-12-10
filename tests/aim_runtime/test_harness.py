@@ -47,7 +47,10 @@ from aim_runtime.harness import (
     passed,
     skipped,
 )
+from aim_runtime.harness.common_checks import summarize_validation
 from aim_runtime.harness.discovery import discover_harness, has_custom_harness
+from aim_runtime.harness.openai_compatible_harness import OpenAICompatibleHarness
+from aim_runtime.harness.sglang_harness import SglangHarness
 from aim_runtime.harness.vllm_harness import VLLMHarness
 from aim_runtime.pooling import POOLING_ENDPOINTS
 
@@ -304,6 +307,7 @@ class TestDiscovery:
             assert isinstance(discover_harness(), VLLMHarness)
             assert isinstance(discover_harness(profile={"engine": "vllm"}), VLLMHarness)
             assert isinstance(discover_harness(profile={"engine": "vllm_omni"}), VLLMHarness)
+            assert isinstance(discover_harness(profile={"engine": "sglang"}), SglangHarness)
         finally:
             disc_mod.HARNESS_PATH = original
 
@@ -314,10 +318,50 @@ class TestDiscovery:
         original = disc_mod.HARNESS_PATH
         try:
             disc_mod.HARNESS_PATH = tmp_path / "does-not-exist" / "harness.py"
-            with pytest.raises(RuntimeError, match="VLLMHarness cannot drive"):
+            with pytest.raises(RuntimeError, match="no harness shipped with aim-runtime can drive"):
                 discover_harness(profile={"engine": "bentoml"})
         finally:
             disc_mod.HARNESS_PATH = original
+
+    @pytest.mark.parametrize("source", ["aim_engine", "engines_yaml"])
+    def test_discover_takes_the_image_engine_when_the_profile_names_none(self, tmp_path, monkeypatch, source):
+        """Without a profile engine, the image's own engine decides, as it does for serving.
+
+        BentoML has no shipped harness, so discovery fails for it only if it read the image's engine.
+        """
+        import aim_runtime.config as runtime_config
+        from aim_runtime.harness import discovery as disc_mod
+
+        monkeypatch.setattr(disc_mod, "HARNESS_PATH", tmp_path / "does-not-exist" / "harness.py")
+        if source == "aim_engine":
+            monkeypatch.setenv("AIM_ENGINE", "bentoml")
+        else:
+            monkeypatch.delenv("AIM_ENGINE", raising=False)
+            base_config = Path(__file__).resolve().parents[2] / "assets/instinct/base/bentoml/config"
+            monkeypatch.setattr(runtime_config, "DEFAULT_CONFIG_PATH", str(base_config))
+
+        with pytest.raises(RuntimeError, match="engine 'bentoml'"):
+            discover_harness(profile={})
+
+    @pytest.mark.parametrize(
+        ("aim_engine", "engines_yaml"),
+        [(None, "vllm: {launch: vllm serve}\nvllm_omni: {launch: vllm serve --omni}\n"), ("not-an-engine", None)],
+        ids=["two-engines-in-engines-yaml", "unknown-aim-engine"],
+    )
+    def test_discover_fails_when_the_image_engine_cannot_be_read(self, tmp_path, monkeypatch, aim_engine, engines_yaml):
+        """An image engine that cannot be read stops discovery; no harness is guessed."""
+        import aim_runtime.config as runtime_config
+        from aim_runtime.harness import discovery as disc_mod
+
+        monkeypatch.setattr(disc_mod, "HARNESS_PATH", tmp_path / "does-not-exist" / "harness.py")
+        if aim_engine:
+            monkeypatch.setenv("AIM_ENGINE", aim_engine)
+        if engines_yaml:
+            (tmp_path / "engines.yaml").write_text(engines_yaml)
+            monkeypatch.setattr(runtime_config, "DEFAULT_CONFIG_PATH", str(tmp_path))
+
+        with pytest.raises(RuntimeError, match="the image's engine cannot be read"):
+            discover_harness(profile={})
 
     def test_discover_falls_back_when_engine_unknown(self, tmp_path):
         """Profile resolution can fail and yield no engine; falling back is still best-effort."""
@@ -865,6 +909,20 @@ class TestVLLMHarness:
             "benchmark_results.json",
         ]
 
+    def test_benchmark_reports_the_client_that_measured(self):
+        client = {"command": "/workspace/tools/bench-venv/bin/vllm", "version": "0.34.0"}
+        raw_results = {"overall_success": True, "model_name": "m", "bench_client": client, "benchmark_configs": []}
+        harness = VLLMHarness()
+        config = HarnessConfig(profile={}, service_url="http://svc:8000")
+
+        with (
+            patch.object(AIMBenchmark, "run_benchmark_suite", return_value=raw_results),
+            patch.object(VLLMHarness, "health_check", return_value=True),
+        ):
+            result = harness.benchmark(config)
+
+        assert result.metrics["bench_client"] == client
+
     def test_benchmark_honors_results_filename_overrides(self, tmp_path, monkeypatch):
         """BENCHMARK_{JSON,CSV}_FILE still name the suite's output files."""
         monkeypatch.setenv("BENCHMARK_JSON_FILE", "custom_results.json")
@@ -984,11 +1042,13 @@ class TestVLLMHarnessServiceValidation:
     capability gating, and the metrics that CI reads.
     """
 
+    HARNESS: type[OpenAICompatibleHarness] = VLLMHarness
+
     @pytest.fixture
     def stub_checks(self, mocker):
         """Replace every service check with a passing stub."""
+        from aim_runtime.harness import openai_compatible_harness as vh
         from aim_runtime.harness import service_checks
-        from aim_runtime.harness import vllm_harness as vh
 
         stubs = {
             "probe_api_health": mocker.patch.object(
@@ -1066,23 +1126,23 @@ class TestVLLMHarnessServiceValidation:
         return {c.name: c for c in result.checks}
 
     def test_runs_all_checks_when_every_feature_is_declared(self, stub_checks):
-        result = VLLMHarness().validate(self._config(self._ALL_FEATURES))
+        result = self.HARNESS().validate(self._config(self._ALL_FEATURES))
 
         assert result.success
         assert {c.name for c in result.checks} == {
-            info.name for info in VLLMHarness.CHECKS if info.applies(Modality.GENERATE)
+            info.name for info in self.HARNESS.CHECKS if info.applies(Modality.GENERATE)
         }
         assert not any(c.skipped for c in result.checks if not c.name.startswith("lora_"))
 
     def test_lora_checks_are_skipped_without_an_adapter_feature(self, stub_checks):
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         lora = [c for c in result.checks if c.name.startswith("lora_")]
         assert len(lora) == 2
         assert all(c.skipped for c in lora)
 
     def test_lora_checks_get_whether_the_unadapted_server_is_serving(self, stub_checks, mocker):
-        from aim_runtime.harness import vllm_harness as vh
+        from aim_runtime.harness import openai_compatible_harness as vh
 
         run = mocker.patch.object(vh, "run_lora_checks", return_value=[])
         mocker.patch.object(
@@ -1091,7 +1151,7 @@ class TestVLLMHarnessServiceValidation:
             return_value=failed("chat_completions_endpoint", "missing content"),
         )
 
-        VLLMHarness().validate(self._config())
+        self.HARNESS().validate(self._config())
 
         assert run.call_args.args[1] == "http://stub:8000"
         assert run.call_args.kwargs["serving"] is False
@@ -1103,7 +1163,7 @@ class TestVLLMHarnessServiceValidation:
         stub_checks["check_pooling_endpoint"].assert_not_called()
 
     def test_undeclared_features_are_reported_unvalidated_not_failed(self, stub_checks):
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         checks = self._by_name(result)
         assert result.success
@@ -1184,19 +1244,19 @@ class TestVLLMHarnessServiceValidation:
         assert stub_checks["run_warmup"].call_args.kwargs["modality"] is Modality.GENERATE
 
     def test_warns_when_no_validation_feature_is_declared(self, stub_checks, caplog):
-        with caplog.at_level(logging.WARNING, logger="aim_runtime.harness.vllm_harness"):
-            VLLMHarness().validate(self._config())
+        with caplog.at_level(logging.WARNING, logger="aim_runtime.harness.openai_compatible_harness"):
+            self.HARNESS().validate(self._config())
 
         assert any("declares none of the" in r.getMessage() for r in caplog.records)
 
     def test_no_warning_when_a_validation_feature_is_declared(self, stub_checks, caplog):
-        with caplog.at_level(logging.WARNING, logger="aim_runtime.harness.vllm_harness"):
-            VLLMHarness().validate(self._config(["reasoning"]))
+        with caplog.at_level(logging.WARNING, logger="aim_runtime.harness.openai_compatible_harness"):
+            self.HARNESS().validate(self._config(["reasoning"]))
 
         assert not any("declares none of the" in r.getMessage() for r in caplog.records)
 
     def test_summary_counts_unvalidated_separately(self, stub_checks):
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         assert result.success
         assert "unvalidated (feature not declared)" in result.summary
@@ -1205,13 +1265,13 @@ class TestVLLMHarnessServiceValidation:
         config = self._config()
         config.check_scopes = {CheckScope.OFFLINE}
 
-        names = {c.name for c in VLLMHarness().validate(config).checks}
+        names = {c.name for c in self.HARNESS().validate(config).checks}
 
         assert "profile_schema" not in names and "engine_validation" not in names
         assert "api_health" in names
 
     def test_features_are_gated_independently(self, stub_checks):
-        result = VLLMHarness().validate(self._config(["reasoning"]))
+        result = self.HARNESS().validate(self._config(["reasoning"]))
 
         checks = self._by_name(result)
         assert not checks["reasoning"].skipped
@@ -1220,21 +1280,21 @@ class TestVLLMHarnessServiceValidation:
 
     def test_config_override_enables_a_capability(self, stub_checks):
         """CI forces a check on the same way (REASONING_ENABLED)."""
-        result = VLLMHarness().validate(self._config(reasoning=True))
+        result = self.HARNESS().validate(self._config(reasoning=True))
 
         assert not self._by_name(result)["reasoning"].skipped
         stub_checks["check_reasoning"].assert_called_once()
 
     def test_chat_completions_check_receives_declared_reasoning_capability(self, stub_checks):
         """A null-content chat response is only forgiven when reasoning is declared."""
-        VLLMHarness().validate(self._config({"reasoning": True}))
+        self.HARNESS().validate(self._config({"reasoning": True}))
 
         stub_checks["check_chat_completions_endpoint"].assert_called_once_with(
             "http://stub:8000", "stub-model", timeout=300.0, reasoning_enabled=True
         )
 
     def test_chat_completions_check_defaults_reasoning_to_false_when_undeclared(self, stub_checks):
-        VLLMHarness().validate(self._config())
+        self.HARNESS().validate(self._config())
 
         stub_checks["check_chat_completions_endpoint"].assert_called_once_with(
             "http://stub:8000", "stub-model", timeout=300.0, reasoning_enabled=False
@@ -1242,25 +1302,82 @@ class TestVLLMHarnessServiceValidation:
 
     def test_tool_avoidance_check_receives_declared_reasoning_capability(self, stub_checks):
         """A thinking-only regular chat reply is only forgiven when reasoning is declared."""
-        VLLMHarness().validate(self._config({"tool_calling": True, "reasoning": True}))
+        self.HARNESS().validate(self._config({"tool_calling": True, "reasoning": True}))
 
         stub_checks["check_tool_avoidance"].assert_called_once_with(
             "http://stub:8000", "stub-model", timeout=300.0, reasoning_enabled=True
         )
 
     def test_tool_avoidance_check_defaults_reasoning_to_false_when_undeclared(self, stub_checks):
-        VLLMHarness().validate(self._config({"tool_calling": True}))
+        self.HARNESS().validate(self._config({"tool_calling": True}))
 
         stub_checks["check_tool_avoidance"].assert_called_once_with(
             "http://stub:8000", "stub-model", timeout=300.0, reasoning_enabled=False
         )
+
+    def test_choice_check_receives_the_profile_engine(self, stub_checks):
+        """Engines take different constrained-choice fields, so the check must know which one serves."""
+        config = self._config({"structured_outputs": True})
+        config.profile["engine"] = "vllm_omni"
+        config.profile["metadata"]["engine"] = "vllm_omni"
+
+        self.HARNESS().validate(config)
+
+        stub_checks["check_structured_output_choice"].assert_called_once_with(
+            "http://stub:8000", "stub-model", timeout=300.0, engine="vllm_omni"
+        )
+
+    def _serve_as(self, stub_checks, served_by):
+        from aim_runtime.harness import service_checks
+
+        stub_checks["probe_api_health"].return_value = service_checks.HealthProbe(
+            check=passed("api_health", "ready"), model_id="stub-model", ready_time_seconds=12.5, served_by=served_by
+        )
+
+    def test_a_service_of_another_engine_fails_before_any_request(self, stub_checks):
+        """Another engine ignores this harness's request fields, so nothing past api_health runs."""
+        other = next(engine for engine in ("bentoml", "vllm") if engine not in self.HARNESS.SUPPORTED_ENGINES)
+        self._serve_as(stub_checks, other)
+
+        result = self.HARNESS().validate(self._config({"structured_outputs": True}))
+
+        api_health = next(c for c in result.checks if c.name == "api_health")
+        assert not result.success
+        assert not api_health.success
+        assert f"The service is '{other}'" in api_health.detail
+        stub_checks["run_warmup"].assert_not_called()
+        stub_checks["check_structured_output_choice"].assert_not_called()
+
+    @pytest.mark.parametrize("served_by", ["own-engine", "organization-owner", None])
+    def test_a_service_of_this_or_an_unknown_engine_is_validated(self, stub_checks, served_by):
+        """Only a known engine this harness does not drive stops validation."""
+        self._serve_as(stub_checks, self.HARNESS.DEFAULT_ENGINE.value if served_by == "own-engine" else served_by)
+
+        result = self.HARNESS().validate(self._config({"structured_outputs": True}))
+
+        assert result.success
+        stub_checks["check_structured_output_choice"].assert_called_once()
+
+    def test_a_profile_without_an_engine_is_checked_as_the_harness_engine(self, stub_checks):
+        """When profile resolution failed, the choice request and argument checks are this harness's engine's."""
+        config = self._config({"structured_outputs": True})
+        del config.profile["engine"]
+
+        result = self.HARNESS().validate(config)
+
+        engine = self.HARNESS.DEFAULT_ENGINE.value
+        stub_checks["check_structured_output_choice"].assert_called_once_with(
+            "http://stub:8000", "stub-model", timeout=300.0, engine=engine
+        )
+        engine_validation = next(c for c in result.checks if c.name == "engine_validation")
+        assert f"'{engine}'" in engine_validation.detail
 
     def test_timeout_bounds_every_service_request(self, stub_checks):
         """--timeout governs the behavioural checks, not just readiness."""
         config = self._config(self._ALL_FEATURES)
         config.timeout_seconds = 45
 
-        VLLMHarness().validate(config)
+        self.HARNESS().validate(config)
 
         stub_checks["probe_api_health"].assert_called_once_with("http://stub:8000", timeout_seconds=45)
         for name, stub in stub_checks.items():
@@ -1268,11 +1385,13 @@ class TestVLLMHarnessServiceValidation:
                 stub.assert_called_once_with("http://stub:8000", "stub-model", timeout=45.0, reasoning_enabled=True)
             elif name == "check_pooling_endpoint":
                 stub.assert_not_called()
+            elif name == "check_structured_output_choice":
+                stub.assert_called_once_with("http://stub:8000", "stub-model", timeout=45.0, engine="vllm")
             elif name.startswith("check_"):
                 stub.assert_called_once_with("http://stub:8000", "stub-model", timeout=45.0)
 
     def test_startup_metrics_are_reported(self, stub_checks):
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         assert result.metrics["ready_time_seconds"] == 12.5
         assert result.metrics["warmup_time_seconds"] == 31.4
@@ -1281,8 +1400,8 @@ class TestVLLMHarnessServiceValidation:
         assert result.metrics["jit_suspected"] is True
 
     def test_unready_service_skips_everything_downstream(self, stub_checks, mocker):
+        from aim_runtime.harness import openai_compatible_harness as vh
         from aim_runtime.harness import service_checks
-        from aim_runtime.harness import vllm_harness as vh
 
         mocker.patch.object(
             vh,
@@ -1290,7 +1409,7 @@ class TestVLLMHarnessServiceValidation:
             return_value=service_checks.HealthProbe(check=failed("api_health", "no model")),
         )
 
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         assert not result.success
         assert "api_health" in result.summary
@@ -1298,8 +1417,8 @@ class TestVLLMHarnessServiceValidation:
         stub_checks["check_completions_endpoint"].assert_not_called()
 
     def test_failed_warmup_skips_behavioural_checks(self, stub_checks, mocker):
+        from aim_runtime.harness import openai_compatible_harness as vh
         from aim_runtime.harness import service_checks
-        from aim_runtime.harness import vllm_harness as vh
 
         mocker.patch.object(
             vh,
@@ -1312,7 +1431,7 @@ class TestVLLMHarnessServiceValidation:
             ),
         )
 
-        result = VLLMHarness().validate(self._config(["tool-calling"]))
+        result = self.HARNESS().validate(self._config(["tool-calling"]))
 
         assert not result.success
         stub_checks["check_completions_endpoint"].assert_not_called()
@@ -1320,7 +1439,7 @@ class TestVLLMHarnessServiceValidation:
         assert result.metrics["warmup_succeeded"] is False
 
     def test_broken_endpoint_skips_capability_checks(self, stub_checks, mocker):
-        from aim_runtime.harness import vllm_harness as vh
+        from aim_runtime.harness import openai_compatible_harness as vh
 
         mocker.patch.object(
             vh,
@@ -1328,13 +1447,13 @@ class TestVLLMHarnessServiceValidation:
             return_value=failed("chat_completions_endpoint", "missing content"),
         )
 
-        result = VLLMHarness().validate(self._config(["tool-calling"]))
+        result = self.HARNESS().validate(self._config(["tool-calling"]))
 
         assert not result.success
         stub_checks["check_tool_invocation"].assert_not_called()
 
     def test_warnings_are_surfaced_without_failing(self, stub_checks, mocker):
-        from aim_runtime.harness import vllm_harness as vh
+        from aim_runtime.harness import openai_compatible_harness as vh
 
         mocker.patch.object(
             vh,
@@ -1342,14 +1461,14 @@ class TestVLLMHarnessServiceValidation:
             return_value=passed("tool_invocation", "ok", warnings=["Model did not call a tool"]),
         )
 
-        result = VLLMHarness().validate(self._config(["tool-calling"]))
+        result = self.HARNESS().validate(self._config(["tool-calling"]))
 
         assert result.success
         assert "warning" in result.summary
         assert self._by_name(result)["tool_invocation"].warnings == ["Model did not call a tool"]
 
     def test_skipped_checks_serialize_for_ci(self, stub_checks):
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         reasoning = next(c for c in result.to_dict()["checks"] if c["name"] == "reasoning")
         assert reasoning["skipped"] is True
@@ -1358,7 +1477,7 @@ class TestVLLMHarnessServiceValidation:
         assert reasoning["warnings"] == []
 
     def test_non_gating_checks_serialize_for_ci(self, stub_checks):
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         by_name = {c["name"]: c for c in result.to_dict()["checks"]}
         assert by_name["warmup"]["gating"] is False
@@ -1366,20 +1485,20 @@ class TestVLLMHarnessServiceValidation:
         assert by_name["engine_validation"]["gating"] is False
 
     def test_declared_features_reported_in_metrics(self, stub_checks):
-        result = VLLMHarness().validate(self._config(["reasoning"]))
+        result = self.HARNESS().validate(self._config(["reasoning"]))
 
         assert result.metrics["declared_features"] == ["reasoning"]
 
     def test_empty_check_list_reports_that_nothing_ran(self):
         """An empty run fails, and says so rather than "0 of 0 ... failed"."""
-        success, summary = VLLMHarness._summarize([])
+        success, summary = summarize_validation([])
 
         assert not success
         assert summary == "No validation checks ran"
 
     def test_raising_check_fails_only_itself(self, stub_checks, mocker):
         """A check that blows up must not take the rest of the run with it."""
-        from aim_runtime.harness import vllm_harness as vh
+        from aim_runtime.harness import openai_compatible_harness as vh
 
         mocker.patch.object(
             vh,
@@ -1387,7 +1506,7 @@ class TestVLLMHarnessServiceValidation:
             side_effect=AttributeError("'str' object has no attribute 'get'"),
         )
 
-        result = VLLMHarness().validate(self._config(self._ALL_FEATURES))
+        result = self.HARNESS().validate(self._config(self._ALL_FEATURES))
 
         checks = self._by_name(result)
         assert not result.success
@@ -1395,15 +1514,15 @@ class TestVLLMHarnessServiceValidation:
         # Everything ordered after the raising check still ran and reported.
         assert checks["structured_output_nested"].success
         assert checks["reasoning"].success
-        assert {info.name for info in VLLMHarness.CHECKS if info.applies(Modality.GENERATE)} == set(checks)
+        assert {info.name for info in self.HARNESS.CHECKS if info.applies(Modality.GENERATE)} == set(checks)
 
     def test_raising_startup_phase_keeps_earlier_results(self, stub_checks, mocker):
         """An exception outside a leaf check still returns what already ran."""
-        from aim_runtime.harness import vllm_harness as vh
+        from aim_runtime.harness import openai_compatible_harness as vh
 
         mocker.patch.object(vh, "run_warmup", side_effect=KeyError("choices"))
 
-        result = VLLMHarness().validate(self._config())
+        result = self.HARNESS().validate(self._config())
 
         checks = self._by_name(result)
         assert not result.success
@@ -1470,6 +1589,12 @@ def _results(*scores, failure_reason=None, document=None):
     )
 
 
+class TestSglangHarnessServiceValidation(TestVLLMHarnessServiceValidation):
+    """The same service validation, driven by the SGLang harness."""
+
+    HARNESS = SglangHarness
+
+
 class TestVLLMHarnessEvaluate:
     """Verify how evaluate() drives AIMEvaluation and maps its results back.
 
@@ -1477,6 +1602,8 @@ class TestVLLMHarnessEvaluate:
     tests stub the runner out and assert on the two translations evaluate() owns:
     profile and ``--config`` into settings, and results into a HarnessResult.
     """
+
+    HARNESS: type[OpenAICompatibleHarness] = VLLMHarness
 
     @pytest.fixture
     def stub_runner(self, mocker):
@@ -1508,7 +1635,7 @@ class TestVLLMHarnessEvaluate:
     # -- results mapping ---------------------------------------------------- #
 
     def test_headline_score_becomes_the_accuracy_check_and_the_metrics(self, stub_runner):
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         accuracy = self._by_name(result)["accuracy"]
         assert result.success
@@ -1521,7 +1648,7 @@ class TestVLLMHarnessEvaluate:
 
     def test_single_task_reports_only_the_headline_check(self, stub_runner):
         """A second check would restate the same number under another name."""
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         assert [c.name for c in result.checks] == ["accuracy"]
 
@@ -1531,7 +1658,7 @@ class TestVLLMHarnessEvaluate:
             _score(task="mmlu", metric="acc", metric_variant=None, value=0.71, num_samples=14042),
         )
 
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         checks = self._by_name(result)
         assert [c.name for c in result.checks] == ["accuracy", "eval_gsm8k", "eval_mmlu"]
@@ -1545,7 +1672,7 @@ class TestVLLMHarnessEvaluate:
             _score(task="mmlu", metric="acc", metric_variant=None, value=0.71, num_samples=14042),
         )
 
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         assert not any(check.gating for check in result.checks)
 
@@ -1577,7 +1704,7 @@ class TestVLLMHarnessEvaluate:
     def test_failed_run_reports_its_reason_and_no_number(self, stub_runner):
         stub_runner.return_value.run_evaluation_suite.return_value = _results(failure_reason="lm_eval exited 1")
 
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         accuracy = self._by_name(result)["accuracy"]
         assert not result.success
@@ -1589,7 +1716,7 @@ class TestVLLMHarnessEvaluate:
         """The harness has nothing to compare, even though CI records a NULL row."""
         stub_runner.return_value.run_evaluation_suite.return_value = _results()
 
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         accuracy = self._by_name(result)["accuracy"]
         assert not result.success
@@ -1627,7 +1754,7 @@ class TestVLLMHarnessEvaluate:
             )
         )
 
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         assert self._by_name(result)["accuracy"].detail == "spleen dice: 0.94 over 20 samples"
 
@@ -1637,19 +1764,19 @@ class TestVLLMHarnessEvaluate:
         """CI scores against org/name, and vLLM serves that name too."""
         profile = _profile(aim_id="meta-llama/Llama-3.1-8B-Instruct", model_id="amd/Llama-3.1-8B-Instruct-FP8-KV")
 
-        VLLMHarness().evaluate(self._config(profile))
+        self.HARNESS().evaluate(self._config(profile))
 
         assert self._settings_of(stub_runner).model == "meta-llama/Llama-3.1-8B-Instruct"
 
     def test_model_falls_back_to_the_model_id(self, stub_runner):
-        VLLMHarness().evaluate(self._config(_profile(aim_id="", model_id="org/model")))
+        self.HARNESS().evaluate(self._config(_profile(aim_id="", model_id="org/model")))
 
         assert self._settings_of(stub_runner).model == "org/model"
 
     def test_model_is_asked_of_the_service_when_the_profile_is_silent(self, stub_runner, mocker):
         """A base image's general profile names neither, so the endpoint answers."""
+        from aim_runtime.harness import openai_compatible_harness as vh
         from aim_runtime.harness import service_checks
-        from aim_runtime.harness import vllm_harness as vh
 
         probe = mocker.patch.object(
             vh,
@@ -1661,14 +1788,14 @@ class TestVLLMHarnessEvaluate:
             ),
         )
 
-        VLLMHarness().evaluate(self._config(_profile(aim_id="", model_id="")))
+        self.HARNESS().evaluate(self._config(_profile(aim_id="", model_id="")))
 
         probe.assert_called_once()
         assert self._settings_of(stub_runner).model == "served/model"
 
     def test_unnameable_model_fails_before_evaluating(self, stub_runner, mocker):
+        from aim_runtime.harness import openai_compatible_harness as vh
         from aim_runtime.harness import service_checks
-        from aim_runtime.harness import vllm_harness as vh
 
         mocker.patch.object(
             vh,
@@ -1680,7 +1807,7 @@ class TestVLLMHarnessEvaluate:
             ),
         )
 
-        result = VLLMHarness().evaluate(self._config(_profile(aim_id="", model_id="")))
+        result = self.HARNESS().evaluate(self._config(_profile(aim_id="", model_id="")))
 
         assert not result.success
         assert "determine which model" in result.summary
@@ -1690,14 +1817,14 @@ class TestVLLMHarnessEvaluate:
         """Its accelerator_count is a core count, so it must not raise concurrency."""
         profile = _profile(accelerator_type="cpu", accelerator_count=188)
 
-        VLLMHarness().evaluate(self._config(profile))
+        self.HARNESS().evaluate(self._config(profile))
 
         settings = self._settings_of(stub_runner)
         assert settings.concurrency == 32
         assert settings.request_timeout_seconds == 1800
 
     def test_wide_gpu_profile_takes_more_concurrency(self, stub_runner):
-        VLLMHarness().evaluate(self._config(_profile(accelerator_count=4)))
+        self.HARNESS().evaluate(self._config(_profile(accelerator_count=4)))
 
         settings = self._settings_of(stub_runner)
         assert settings.concurrency == 64
@@ -1707,14 +1834,14 @@ class TestVLLMHarnessEvaluate:
         """A valueless key is how a profile writes a bare vLLM flag, i.e. enabled."""
         profile = _profile(engine_args={"trust-remote-code": None})
 
-        VLLMHarness().evaluate(self._config(profile))
+        self.HARNESS().evaluate(self._config(profile))
 
         assert self._settings_of(stub_runner).backend_args["trust_remote_code"] is True
 
     def test_trust_remote_code_off_when_the_profile_disables_it(self, stub_runner):
         profile = _profile(engine_args={"trust_remote_code": False})
 
-        VLLMHarness().evaluate(self._config(profile))
+        self.HARNESS().evaluate(self._config(profile))
 
         assert self._settings_of(stub_runner).backend_args["trust_remote_code"] is False
 
@@ -1723,7 +1850,7 @@ class TestVLLMHarnessEvaluate:
         profile = _profile()
         profile["engine_args"] = ["--trust-remote-code"]
 
-        result = VLLMHarness().evaluate(self._config(profile))
+        result = self.HARNESS().evaluate(self._config(profile))
 
         assert result.success
         assert self._settings_of(stub_runner).backend_args["trust_remote_code"] is False
@@ -1734,12 +1861,12 @@ class TestVLLMHarnessEvaluate:
         Losing it would prompt without the chat template and score every
         instruction-tuned model lower than the number CI recorded.
         """
-        VLLMHarness().evaluate(self._config())
+        self.HARNESS().evaluate(self._config())
 
         assert self._settings_of(stub_runner).backend_args["apply_chat_template"] is True
 
     def test_config_entries_override_settings(self, stub_runner):
-        VLLMHarness().evaluate(self._config(limit=5, tasks="mmlu,gsm8k"))
+        self.HARNESS().evaluate(self._config(limit=5, tasks="mmlu,gsm8k"))
 
         settings = self._settings_of(stub_runner)
         assert settings.limit == 5
@@ -1773,19 +1900,19 @@ class TestVLLMHarnessEvaluate:
     def test_config_backend_args_win_over_the_profile(self, stub_runner):
         profile = _profile(engine_args={"trust-remote-code": None})
 
-        VLLMHarness().evaluate(self._config(profile, backend_args={"trust_remote_code": False}))
+        self.HARNESS().evaluate(self._config(profile, backend_args={"trust_remote_code": False}))
 
         assert self._settings_of(stub_runner).backend_args["trust_remote_code"] is False
 
     def test_unusable_settings_fail_without_evaluating(self, stub_runner):
-        result = VLLMHarness().evaluate(self._config(limit=0))
+        result = self.HARNESS().evaluate(self._config(limit=0))
 
         assert not result.success
         assert "Invalid evaluation settings" in result.summary
         stub_runner.assert_not_called()
 
     def test_warmup_budget_comes_from_the_config(self, stub_runner):
-        VLLMHarness().evaluate(self._config(max_warmup_time=42))
+        self.HARNESS().evaluate(self._config(max_warmup_time=42))
 
         assert stub_runner.call_args.kwargs["max_warmup_time"] == 42
 
@@ -1793,7 +1920,7 @@ class TestVLLMHarnessEvaluate:
 
     def test_backend_writes_into_scratch_when_no_output_dir_is_asked_for(self, stub_runner):
         """The backend still needs somewhere to write, but not the caller's CWD."""
-        VLLMHarness().evaluate(self._config())
+        self.HARNESS().evaluate(self._config())
 
         scratch = Path(self._settings_of(stub_runner).output_dir)
         assert scratch != Path(".")
@@ -1801,17 +1928,17 @@ class TestVLLMHarnessEvaluate:
 
     def test_a_requested_output_dir_creates_no_scratch_directory(self, stub_runner, tmp_path, mocker):
         """The scratch directory is the fallback, not a step on every run."""
-        from aim_runtime.harness import vllm_harness as vh
+        from aim_runtime.harness import openai_compatible_harness as vh
 
         scratch = mocker.spy(vh, "TemporaryDirectory")
 
-        VLLMHarness().evaluate(self._config(output_dir=str(tmp_path)))
+        self.HARNESS().evaluate(self._config(output_dir=str(tmp_path)))
 
         scratch.assert_not_called()
         assert Path(self._settings_of(stub_runner).output_dir) == tmp_path
 
     def test_no_output_dir_means_no_artifacts(self, stub_runner):
-        result = VLLMHarness().evaluate(self._config())
+        result = self.HARNESS().evaluate(self._config())
 
         stub_runner.return_value.export_results.assert_not_called()
         assert result.artifacts == []
@@ -1823,7 +1950,7 @@ class TestVLLMHarnessEvaluate:
         results = _results(_score(), document={"results": {"gsm8k": {}}})
         mocker.patch.object(AIMEvaluation, "run_evaluation_suite", return_value=results)
 
-        result = VLLMHarness().evaluate(self._config(output_dir=str(tmp_path)))
+        result = self.HARNESS().evaluate(self._config(output_dir=str(tmp_path)))
 
         assert sorted(Path(a).name for a in result.artifacts) == [
             "accuracy_evaluation_results.csv",
@@ -1839,7 +1966,7 @@ class TestVLLMHarnessEvaluate:
         """An export that cannot write is reported, not raised: the score still stands."""
         stub_runner.return_value.export_results.side_effect = OSError("read-only file system")
 
-        result = VLLMHarness().evaluate(self._config(output_dir="/nonexistent/output"))
+        result = self.HARNESS().evaluate(self._config(output_dir="/nonexistent/output"))
 
         assert result.success
         assert result.artifacts == []
@@ -1848,6 +1975,12 @@ class TestVLLMHarnessEvaluate:
 # ---------------------------------------------------------------------------
 # Echo-model harness (integration, requires service.py)
 # ---------------------------------------------------------------------------
+
+
+class TestSglangHarnessEvaluate(TestVLLMHarnessEvaluate):
+    """The same evaluation, driven by the SGLang harness."""
+
+    HARNESS = SglangHarness
 
 
 class _EchoServer:

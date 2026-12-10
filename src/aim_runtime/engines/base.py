@@ -23,6 +23,7 @@ import logging
 import shlex
 import shutil
 from abc import ABC
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 from aim_runtime.engines.engine_args_models import (
@@ -48,11 +49,15 @@ class BaseEngine(ABC):
         ARGS_FORMAT: how engine args serialize on the CLI.
         requires_aiter_kernels: whether the runtime should install pre-built
             AITER kernels for this engine before launch.
+        SIGNAL_PROCESS_GROUP: whether the supervisor sends SIGTERM/SIGINT to
+            the engine's whole process group, or only to its main process for
+            engines that drain and stop their own workers.
     """
 
     ARGS_MODEL: ClassVar[Optional[type[EngineArgsModel]]] = None
     ARGS_FORMAT: ClassVar[EngineArgsFormat] = EngineArgsFormat.STANDARD
     requires_aiter_kernels: ClassVar[bool] = False
+    SIGNAL_PROCESS_GROUP: ClassVar[bool] = True
 
     def __init__(self, config: "AIMConfig", engine_config: "EngineConfig") -> None:
         self.config = config
@@ -78,6 +83,14 @@ class BaseEngine(ABC):
         """Apply engine-specific argument defaults in place. Base: no-op."""
         return None
 
+    def env_defaults(self, profile: "Profile") -> dict[str, str]:
+        """Return engine-specific environment defaults for ``profile``. Base: none.
+
+        ``CommandGenerator`` sets a default only when neither the profile nor the
+        container environment sets the variable.
+        """
+        return {}
+
     @classmethod
     def validate_engine_args(cls, engine_args: dict[str, Any]) -> None:
         """Validate engine args via ``cls.ARGS_MODEL`` (no-op when unset)."""
@@ -87,6 +100,15 @@ class BaseEngine(ABC):
     @classmethod
     def validate_env_vars(cls, env_vars: dict[str, str], source: str = "") -> None:
         """Validate engine-specific env vars. Base: no-op."""
+        return None
+
+    @classmethod
+    def choice_constraint(cls, choices: Sequence[str]) -> Optional[dict[str, Any]]:
+        """Return the request-body fields that make a chat completion answer with one of ``choices``.
+
+        OpenAI's API has no such constraint, so each engine names its own. Base:
+        ``None``, and the constrained-choice check is skipped for the engine.
+        """
         return None
 
     def serialize_engine_args(self, engine_args: dict[str, Any]) -> list[str]:

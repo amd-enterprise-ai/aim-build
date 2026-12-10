@@ -10,7 +10,7 @@ translation — is the production code path. Never exits normally: it terminates
 via the supervisor's own ``sys.exit``.
 
 Usage (also handy by hand, outside pytest):
-    python run_supervisor.py <engine-status> <port> [--crash-exit-code CODE]
+    python run_supervisor.py <engine-status> <port> [--crash-exit-code CODE] [--signal-main-process]
 """
 
 from __future__ import annotations
@@ -30,10 +30,12 @@ def main() -> None:
     parser.add_argument("status", type=int, help="HTTP status the fake engine returns")
     parser.add_argument("port", type=int)
     parser.add_argument("--crash-exit-code", type=int, default=None)
+    parser.add_argument("--signal-main-process", action="store_true", help="Engine stops its own workers (SGLang)")
     args = parser.parse_args()
 
     runtime = AIMRuntime.__new__(AIMRuntime)
     runtime.config = SimpleNamespace(port=args.port)
+    runtime.engine = SimpleNamespace(SIGNAL_PROCESS_GROUP=not args.signal_main_process)
 
     engine = Path(__file__).with_name("fake_engine.py")
     command = [sys.executable, str(engine), str(args.status), str(args.port)]

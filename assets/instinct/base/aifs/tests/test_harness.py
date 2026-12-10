@@ -228,7 +228,13 @@ class _Service(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def service(tmp_path, input_dir):
+def service(tmp_path, input_dir, monkeypatch):
+    # The server has just started when the first request races in, so a health check can lose that
+    # race and sleep a full HEALTH_POLL_S before its retry succeeds. Shrink it for every test here.
+    monkeypatch.setattr(harness, "HEALTH_POLL_S", 0.05)
+    # check_concurrent_requests always sleeps once before its first done-check, so this is a floor
+    # on every validate() call here regardless of how fast the stub service answers.
+    monkeypatch.setattr(harness, "CONCURRENT_POLL_S", 0.05)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -236,7 +242,7 @@ def service(tmp_path, input_dir):
         "Handler", (_Service,), {"input_dir": str(input_dir), "output_dir": str(tmp_path / "out"), "seen": []}
     )
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield handler, "http://127.0.0.1:%d" % port
     server.shutdown()

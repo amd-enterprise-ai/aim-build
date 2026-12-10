@@ -170,7 +170,7 @@ class _Service(BaseHTTPRequestHandler):
 def service():
     handler = type("Handler", (_Service,), {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield types.SimpleNamespace(url="http://127.0.0.1:%d" % server.server_port, handler=handler)
     server.shutdown()
@@ -230,8 +230,11 @@ def test_wrong_model_id_fails_models_endpoint(service, monkeypatch):
     assert not checks["models_endpoint"].success
 
 
-def test_unreachable_service_skips_the_later_checks():
-    result = harness.MatterGenHarness().validate(_config("http://127.0.0.1:9", {CheckScope.OFFLINE}))
+def test_unreachable_service_skips_the_later_checks(monkeypatch):
+    monkeypatch.setattr(harness, "HEALTH_POLL_S", 0.05)
+    config = _config("http://127.0.0.1:9", {CheckScope.OFFLINE})
+    config.timeout_seconds = 1
+    result = harness.MatterGenHarness().validate(config)
     checks = _by_name(result)
     assert not result.success
     assert not checks["service_health"].success
@@ -381,8 +384,10 @@ def test_evaluate_fails_a_missing_stat_instead_of_crashing(service):
 
 def test_bad_input_gives_up_quickly_on_a_service_that_does_not_answer(service, monkeypatch):
     # Invalid requests are refused before the GPU, so they get a short timeout, not the generation one.
-    monkeypatch.setattr(harness, "BAD_INPUT_TIMEOUT_S", 1)
-    service.handler.stall_s = 3.0
+    # check_bad_input posts every case in cases (10 today) in sequence, each timing out against the
+    # stalled service, so this constant is paid once per case.
+    monkeypatch.setattr(harness, "BAD_INPUT_TIMEOUT_S", 0.05)
+    service.handler.stall_s = 1.0
     start = time.monotonic()
     check = harness.MatterGenHarness().check_bad_input(service.url, timeout=1200)
     assert not check.success and "no answer" in check.detail

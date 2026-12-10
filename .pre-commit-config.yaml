@@ -83,6 +83,9 @@ repos:
     # excluded. Don't narrow this to an exact directory: manual-build-0.8.x
     # has a real hadolint error (SC1075) that would then fail every PR.
     exclude: ^ci/manual-build
+    # One container for all Dockerfiles; parallel batches each pay the
+    # container start-up cost and end up slower.
+    require_serial: true
 
 - repo: https://github.com/psf/black
   rev: 258e7dbf348bc23cb70b8cdf693481c04634ebcc  # frozen: 26.10.1
@@ -128,7 +131,10 @@ repos:
     # --dist loadscope keeps all tests in a module on one worker, so module-scoped
     # fixtures that claim exclusive resources (e.g. test_harness.py's echo_server,
     # which binds a fixed port) never race across workers.
-    entry: bash -c 'python3 -m pytest tests/ $(find assets -type d \( -path "*/image/tests" -o -path "assets/*/base/*/tests" -o -path "assets/*/engine/*/tests" \)) --no-cov -n auto --dist loadscope'
+    # Tests marked slow (real venv builds and pip installs) are skipped here and
+    # still run in CI via ci-unit-tests.yaml. A -m on the command line replaces the
+    # one in pyproject.toml's addopts, so this repeats its default expression.
+    entry: bash -c 'python3 -m pytest tests/ $(find assets -type d \( -path "*/image/tests" -o -path "assets/*/base/*/tests" -o -path "assets/*/engine/*/tests" \)) --no-cov -n auto --dist loadscope -m "not integration and not gpu and not engine and not slow"'
     language: system
     # Skip only paths that can never affect test outcomes (docs, generated
     # reports, editor/tooling config); anything else still triggers a run so
@@ -160,7 +166,7 @@ repos:
   hooks:
   - id: check-profile-names
     name: "Profiles: check names"
-    description: Check if profile metadata matches profile's file name
+    description: Check profile metadata - file name, schema, pooling features and engine capabilities
     entry: python3 -m aim_utils.profile_utils check-metadata
     language: system
     types: [ yaml ]

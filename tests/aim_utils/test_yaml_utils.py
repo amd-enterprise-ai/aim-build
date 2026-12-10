@@ -7,6 +7,7 @@ import pytest
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from aim_common import yaml_io
 from aim_utils.yaml_utils import dump_yaml, get_yamls, load_yaml_string, read_yaml, save_yaml
 
 
@@ -56,6 +57,21 @@ class TestSaveYaml:
 
         assert nested_path.exists()
         assert nested_path.parent.exists()
+
+    @pytest.mark.skipif(not yaml.__with_libyaml__, reason="libyaml C bindings not available")
+    @pytest.mark.parametrize("double_quotes", [False, True])
+    def test_save_yaml_c_and_python_dumpers_match(self, temp_yaml_dir, sample_yaml_data, monkeypatch, double_quotes):
+        data = {**sample_yaml_data, "long": "word " * 100}
+        outputs = []
+        for dumper in (yaml.CSafeDumper, yaml.SafeDumper):
+            monkeypatch.setattr(yaml_io, "SafeDumper", dumper)
+            path = temp_yaml_dir / f"{dumper.__name__}.yaml"
+            save_yaml(data, path=path, enforce_double_quotes=double_quotes, enforce_null_as_empty=True)
+            outputs.append(path.read_text())
+
+        assert outputs[0] == outputs[1]
+        long_line = next(line for line in outputs[0].splitlines() if line.startswith("long:"))
+        assert long_line.count("word") == 100
 
 
 class TestReadYaml:

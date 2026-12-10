@@ -1,0 +1,10 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Engine definitions for the SGLang MI35x base image.
+# The only engine here, so the image starts SGLang without AIM_ENGINE.
+
+sglang:
+  launch: sglang serve --model-type llm
+  model_arg: --model-path

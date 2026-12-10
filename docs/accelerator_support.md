@@ -22,7 +22,7 @@ The supported accelerator models and their support levels for each AIM are based
 summarized in the table below.
 
 ```{admonition} ROCm version
-ROCm 7.0.2 is recommended. ROCm 7.2.x is currently not supported.
+Validated on ROCm 7.14 and ROCm 10.
 ```
 
 <div class="sd-tab-set docutils">
@@ -457,7 +457,7 @@ ROCm 7.0.2 is recommended. ROCm 7.2.x is currently not supported.
 <td style="border:1px solid #ccc;padding:10px">N/A</td>
 <td style="border:1px solid #ccc;padding:10px">N/A</td>
 <td style="border:1px solid #ccc;padding:10px">N/A</td>
-<td style="border:1px solid #ccc;padding:10px">N/A</td>
+<td style="border:1px solid #ccc;padding:10px">preview</td>
 </tr>
 <tr>
 <td style="border:1px solid #ccc;padding:10px">42</td>

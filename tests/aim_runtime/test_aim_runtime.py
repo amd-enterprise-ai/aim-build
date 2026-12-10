@@ -18,6 +18,7 @@ import pytest
 from aim_common import DownloadFilter, Engine, Precision, ProfileMetadata
 from aim_runtime.aim_runtime import AIMRuntime
 from aim_runtime.config import AIMConfig
+from aim_runtime.engines import SglangEngine, VllmEngine
 from aim_runtime.object_model import Profile, ProfileHandling
 from aim_runtime.profile_registry import ProfileRegistry
 from aim_utils.yaml_utils import dump_yaml
@@ -384,6 +385,24 @@ class TestAIMRuntimeServe:
                                 mock_logger.info.assert_any_call(
                                     f"Selected profile: {mock_profile.profile_handling.path}"
                                 )
+
+    @pytest.mark.parametrize(
+        ("engine_cls", "signal_process_group"),
+        [(SglangEngine, False), (VllmEngine, True)],
+        ids=["sglang", "vllm"],
+    )
+    def test_serve_supervised_passes_the_engine_signal_target(self, engine_cls, signal_process_group):
+        """SIGTERM must reach only SGLang's main process, and vLLM's whole process group."""
+        runtime = AIMRuntime.__new__(AIMRuntime)
+        runtime.engine = engine_cls.__new__(engine_cls)
+
+        with patch("aim_runtime.aim_runtime.EngineSupervisor") as mock_supervisor:
+            mock_supervisor.return_value.run.return_value = 0
+            with pytest.raises(SystemExit) as exit_info:
+                runtime._serve_supervised(["engine"], watcher=None)
+
+        assert exit_info.value.code == 0
+        assert mock_supervisor.call_args.kwargs.get("signal_process_group", True) is signal_process_group
 
 
 @pytest.fixture
@@ -861,13 +880,15 @@ class TestServeSupervisedRealProcess:
                 proc.kill()
                 proc.wait()
 
-    def _spawn(self, *, status: int, crash_exit_code: int | None = None):
+    def _spawn(self, *, status: int, crash_exit_code: int | None = None, signal_main_process: bool = False):
         import subprocess
 
         port = _free_port()
         command = [sys.executable, str(_SUPERVISOR_SCRIPT), str(status), str(port)]
         if crash_exit_code is not None:
             command += ["--crash-exit-code", str(crash_exit_code)]
+        if signal_main_process:
+            command.append("--signal-main-process")
         proc = subprocess.Popen(
             command,
             # Own group, so a stray killpg from the supervisor can't reach pytest.
@@ -891,12 +912,14 @@ class TestServeSupervisedRealProcess:
             time.sleep(0.1)
         pytest.fail(f"engine never listened on {port}")
 
-    def test_sigterm_is_forwarded_to_the_engine(self):
+    @pytest.mark.parametrize("signal_main_process", [False, True], ids=["process-group", "main-process"])
+    def test_sigterm_is_forwarded_to_the_engine(self, signal_main_process):
         """Real handler registration + real forwarding: SIGTERM to the
-        supervisor must stop the engine and surface as 143."""
+        supervisor must stop the engine and surface as 143, whether it goes to
+        the engine's process group (vLLM) or its main process only (SGLang)."""
         import signal
 
-        proc, port = self._spawn(status=200)
+        proc, port = self._spawn(status=200, signal_main_process=signal_main_process)
         self._wait_until_serving(proc, port)
 
         proc.send_signal(signal.SIGTERM)

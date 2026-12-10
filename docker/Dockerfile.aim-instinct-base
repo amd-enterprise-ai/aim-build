@@ -126,6 +126,35 @@ RUN if [ "$INSTALL_EVALUATION_DEPS" = "true" ]; then \
 # Must match IN_IMAGE_BACKEND_COMMAND in src/aim_runtime/evaluation/config.py.
 ENV AIM_EVAL_BACKEND_COMMAND="/workspace/tools/eval-venv/bin/lm_eval"
 
+# vLLM's benchmark client for `aim-runtime benchmark`, for bases whose serving
+# environment has no vLLM (SGLang), so every LLM engine is measured by the same
+# `vllm bench serve`. A CPU-only vLLM in its own virtualenv: the client needs no
+# GPU, and the serving environment stays untouched. The client is the newest
+# stable vLLM release with a CPU wheel at build time, which CI finds with
+# ci/resolve_benchmark_client.py and passes in BENCHMARK_CLIENT_WHEEL_URL; it is
+# not tied to the vLLM base, whose images measure with their own vllm.
+# Opt-in per base target (install_benchmark_client). `aim-runtime benchmark`
+# finds it at this path: IN_IMAGE_BENCH_CLIENT_COMMAND in src/aim_runtime/benchmarking.py.
+# The SGLang images set PIP_CONSTRAINT to pin their ROCm torch; that pin is for
+# the serving environment, and would make the client's CPU torch unresolvable.
+ARG INSTALL_BENCHMARK_CLIENT=false
+ARG BENCHMARK_CLIENT_WHEEL_URL=
+RUN if [ "$INSTALL_BENCHMARK_CLIENT" = "true" ]; then \
+        if [ -z "$BENCHMARK_CLIENT_WHEEL_URL" ]; then \
+            echo "INSTALL_BENCHMARK_CLIENT=true needs BENCHMARK_CLIENT_WHEEL_URL (see ci/resolve_benchmark_client.py)" >&2; \
+            exit 1; \
+        fi && \
+        python3 -m venv /workspace/tools/bench-venv && \
+        env -u PIP_CONSTRAINT /workspace/tools/bench-venv/bin/pip install --no-cache-dir --upgrade pip && \
+        env -u PIP_CONSTRAINT /workspace/tools/bench-venv/bin/pip install --no-cache-dir \
+            "${BENCHMARK_CLIENT_WHEEL_URL}" \
+            --extra-index-url https://download.pytorch.org/whl/cpu && \
+        /workspace/tools/bench-venv/bin/python -c "from importlib.metadata import version; print('Benchmark client: vLLM', version('vllm'))" && \
+        /workspace/tools/bench-venv/bin/vllm bench serve --help > /dev/null; \
+    else \
+        echo "Skipping benchmark client (INSTALL_BENCHMARK_CLIENT=${INSTALL_BENCHMARK_CLIENT})"; \
+    fi
+
 # Pre-built AITER JIT attention kernels (per GPU architecture).
 # Built by CI on a CPU runner, stored as a container image in GHCR.
 # At runtime, the matching arch's kernels are copied into AITER's system

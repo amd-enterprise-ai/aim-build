@@ -33,6 +33,8 @@ from typing import Any
 
 import yaml
 
+from aim_common import yaml_io
+
 logger = logging.getLogger(__name__)
 
 #: Engine argument a profile sets to let the tokenizer execute code that ships
@@ -177,7 +179,7 @@ def profile_engine_args(profile_path: str | Path | None) -> Mapping[str, Any] | 
         return None
 
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = yaml_io.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         logger.warning(f"Could not read profile at {path}: {error}")
         return None

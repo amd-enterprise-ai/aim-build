@@ -60,6 +60,10 @@ def dirs(tmp_path: Path, target_pdb: Path) -> tuple[Path, Path]:
 # CI runner's toolcache Python) a bare environment makes the child exit 127.
 _INTERPRETER_ENV = ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "VIRTUAL_ENV")
 
+# The cap starts before the fake launches, which must still start Python and
+# finish its first trajectory (including a 0.2 s sleep) under parallel test load.
+_SLOW_TIME_LIMIT = "1.2"
+
 
 def _env(home: Path, dirs: tuple[Path, Path], **extra: str) -> dict[str, str]:
     params = home / "params"  # AF2 weights are mounted, not baked: BINDCRAFT_HOME/params stands in for the mount
@@ -213,7 +217,7 @@ def test_resume_against_other_input_is_refused(entrypoint, home: Path, dirs) -> 
 def test_time_limit_publishes_partial_results_and_exits_124(entrypoint, home: Path, dirs, tmp_path: Path) -> None:
     ready = tmp_path / "ready"
     code = entrypoint.main(
-        [], _env(home, dirs, FAKE_MODE="slow", FAKE_READY=str(ready), AIM_FBC_TIME_LIMIT="2"), grace_s=2.0
+        [], _env(home, dirs, FAKE_MODE="slow", FAKE_READY=str(ready), AIM_FBC_TIME_LIMIT=_SLOW_TIME_LIMIT), grace_s=2.0
     )
     assert code == 124
     s = _summary(dirs[1])
@@ -444,7 +448,7 @@ def test_zero_max_restarts_disables_restarting(entrypoint, home: Path, dirs, tmp
 
 def test_time_limit_is_not_retried_and_counts_across_attempts(entrypoint, home: Path, dirs, tmp_path: Path) -> None:
     ready = tmp_path / "ready"
-    env = _env(home, dirs, FAKE_MODE="slow", FAKE_READY=str(ready), AIM_FBC_TIME_LIMIT="2")
+    env = _env(home, dirs, FAKE_MODE="slow", FAKE_READY=str(ready), AIM_FBC_TIME_LIMIT=_SLOW_TIME_LIMIT)
     assert entrypoint.main([], env, grace_s=2.0) == 124
     s = _summary(dirs[1])
     assert s["status"] == "time_limit" and s["restarts"] == 0 and s["crash_causes"] == []

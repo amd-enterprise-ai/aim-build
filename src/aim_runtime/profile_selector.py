@@ -20,6 +20,7 @@ from aim_runtime.utils import read_yaml
 
 from .accelerator_detector import AcceleratorDetectionResult, AcceleratorDetector
 from .config import AIMConfig
+from .engine_config import EngineSelectionError
 from .object_model import AcceleratorModel, AcceleratorType, Engine, Metric, Precision
 from .profile_registry import Profile, ProfileRegistry
 from .profile_validator import ProfileValidator
@@ -31,6 +32,10 @@ UNKNOWN_PRIORITY = 999
 
 class ProfileNotFound(Exception):
     """Exception raised when a requested profile cannot be found."""
+
+
+class ProfileEngineMismatch(EngineSelectionError):
+    """The requested profile is written for another engine than the configured one."""
 
 
 class ProfileCompatibilityState(StrEnum):
@@ -294,11 +299,17 @@ class ProfileSelector:
         if self.config.profile_id:
             # Handle specific profile ID request
             profile = self.registry.find_by_id(self.config.profile_id)
-            if profile:
-                logger.info(f"Using specified profile: {profile.profile_handling.path}")
-                return profile
-            else:
+            if not profile:
                 raise ProfileNotFound(f"Specified profile ID '{self.config.profile_id}' not found")
+            # An explicit request skips hardware matching, but never engine matching:
+            # the engine would be launched with another engine's flags.
+            if profile.metadata.engine != self.config.engine:
+                raise ProfileEngineMismatch(
+                    f"Specified profile ID '{self.config.profile_id}' is written for {profile.metadata.engine}, "
+                    f"not the configured engine {self.config.engine}"
+                )
+            logger.info(f"Using specified profile: {profile.profile_handling.path}")
+            return profile
 
         # Use merged assessment approach
         results = self.assess_all_profiles()

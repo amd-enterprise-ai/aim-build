@@ -431,6 +431,7 @@ class AIMRuntime:
             command_list,
             watcher=watcher,
             on_ready=self._wait_for_engine_ready,
+            signal_process_group=self.engine.SIGNAL_PROCESS_GROUP,
         )
         returncode = supervisor.run()
         logger.info(f"Engine exited with code {returncode}; runtime shutting down.")

@@ -131,6 +131,12 @@ class TestEngineDefaults:
         eng.apply_engine_defaults(args, ["model-a"])
         assert args["served-model-name"] == ["model-a"]
 
+    def test_sglang_serves_only_the_model_id(self):
+        eng = build_engine(_config(Engine.SGLANG), _engine_config(Engine.SGLANG))
+        args: dict = {}
+        eng.apply_engine_defaults(args, ["model-a", "aim-a"])
+        assert args["served-model-name"] == "model-a"
+
     def test_bentoml_no_served_model_name(self):
         eng = build_engine(_config(Engine.BENTOML), _engine_config(Engine.BENTOML))
         args: dict = {}

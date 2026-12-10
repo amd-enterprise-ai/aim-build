@@ -116,6 +116,8 @@ def infer_accelerator_type_from_family(accelerator_family: AcceleratorFamily) ->
         AcceleratorFamily.RADEON: AcceleratorType.GPU,
         AcceleratorFamily.EPYC: AcceleratorType.CPU,
         AcceleratorFamily.CPU: AcceleratorType.CPU,
+        AcceleratorFamily.INSTINCT_GFX942: AcceleratorType.GPU,
+        AcceleratorFamily.INSTINCT_GFX950: AcceleratorType.GPU,
     }
     return mapping.get(accelerator_family, AcceleratorType.GPU)
 
@@ -142,10 +144,7 @@ class AssetDescriptor:
     model_name: Optional[str] = None
     engine: Engine = Engine.VLLM
     accelerator_family: AcceleratorFamily = AcceleratorFamily.INSTINCT
-
-    @property
-    def engine_folder_name(self) -> str:
-        return _engine_folder_name(self.engine)
+    base_folder_name: str = "."
 
     @property
     def accelerator_family_folder_name(self) -> str:
@@ -237,10 +236,12 @@ class AssetManager(ABC):
             self.__get_model_specific(assets_path / MODEL_LEAF_DIRNAME, af, is_custom=False)
         )
         base_directory = assets_path / "base"
-        self.built_in_general.append(
-            AssetDescriptor(directory=base_directory, is_base=True, is_custom=False, accelerator_family=af)
-        )
-        self.built_in_general_engine.extend(self.__get_engine_descriptors(base_directory, af, is_custom=False))
+        # A family with named base targets only (instinct-gfx942) has no base at its base root.
+        if (base_directory / "config.yaml").is_file() or (base_directory / PROFILES_DIRNAME).is_dir():
+            self.built_in_general.append(
+                AssetDescriptor(directory=base_directory, is_base=True, is_custom=False, accelerator_family=af)
+            )
+        self.built_in_general_engine.extend(self.__get_named_base_descriptors(base_directory, af))
 
         custom_directory = assets_path / "custom"
         if custom_directory.exists():
@@ -249,6 +250,42 @@ class AssetManager(ABC):
             )
         self.custom_general_engine.extend(self.__get_engine_descriptors(custom_directory, af, is_custom=True))
         self.custom_model_specific.extend(self.__get_model_specific(custom_directory, af, is_custom=True))
+
+    @staticmethod
+    def __get_named_base_descriptors(
+        base_directory: Path,
+        accelerator_family: AcceleratorFamily,
+    ) -> List[AssetDescriptor]:
+        """One descriptor per ``base/<dir>/`` that has ``config/engines.yaml``, for the engine it defines.
+
+        Several dirs can serve one engine (an SGLang base per GPU architecture), so each base is
+        known by its folder name, as the base image targets are.
+        """
+        # Imported here: CI jobs import this module for its constants without needing the aim_runtime package.
+        from aim_runtime.engine_config import sole_engine
+
+        if not base_directory.is_dir():
+            logger.debug(f"Optional directory does not exist: {base_directory}")
+            return []
+
+        result = []
+        for directory in sorted(base_directory.iterdir()):
+            engine = sole_engine((directory / "config").as_posix())
+            if engine is None:
+                continue
+
+            result.append(
+                AssetDescriptor(
+                    directory=directory,
+                    is_base=True,
+                    is_custom=False,
+                    engine=engine,
+                    accelerator_family=accelerator_family,
+                    base_folder_name=directory.name,
+                )
+            )
+
+        return result
 
     @staticmethod
     def __get_engine_descriptors(
@@ -273,6 +310,7 @@ class AssetManager(ABC):
                     is_custom=is_custom,
                     engine=engine,
                     accelerator_family=accelerator_family,
+                    base_folder_name=engine_directory.name,
                 )
             )
 

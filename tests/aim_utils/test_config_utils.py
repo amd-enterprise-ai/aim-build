@@ -10,20 +10,24 @@ from unittest.mock import MagicMock, patch
 
 import click
 import pytest
+import yaml
 from click.testing import CliRunner
 from pydantic import ValidationError
 
 from aim_utils.asset_utils import AssetDescriptor
 from aim_utils.config_utils import (
     LEGACY_VLLM_BASE_TARGET_ID,
+    AiterPrebuildMixin,
     BaseImageConfig,
     BaseImageConfigFile,
     BaseImageTargetConfig,
+    BenchmarkClientMixin,
     CiBaseImageConfig,
     CiBaseImageTarget,
     ConfigInitializer,
     EvaluationDepsMixin,
     Initializer,
+    _check_profiles_match_image_tag,
     cli,
     dockerfile_installs_aiter_kernels,
     get_canonical_name,
@@ -170,6 +174,7 @@ def write_named_base_target_config(
     base_registry_namespace,
     base_repository,
     base_tag,
+    extra="",
 ):
     config_dir = tmp_path / "assets" / accelerator / "base" / target_id
     config_dir.mkdir(parents=True)
@@ -184,7 +189,7 @@ base_image:
 templates:
   deployment: docs/templates/DEPLOYMENT.md
   readme: docs/templates/README.md
-""")
+{extra}""")
     return config_file
 
 
@@ -616,6 +621,30 @@ class TestCiBaseImageConfig:
         assert parsed["upstream_image_ref"] == "docker.io/rocm/vllm:test"
 
 
+class TestInstallBenchmarkClient:
+    """The base config owns whether an image ships vLLM's benchmark client in its own virtualenv."""
+
+    CARRIERS = (BaseImageConfigFile, BaseImageTargetConfig, CiBaseImageTarget, CiBaseImageConfig)
+
+    def test_one_mixin_declares_the_opt_in_for_every_config(self):
+        for carrier in self.CARRIERS:
+            assert issubclass(carrier, BenchmarkClientMixin)
+            field = carrier.model_fields["install_benchmark_client"]
+            assert field.default is False
+            assert not field.is_required()
+
+    def test_the_build_config_carries_the_opt_in(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+        config_file = write_base_config(tmp_path, "instinct", get_accelerator_case("instinct"))
+        config_file.write_text(config_file.read_text() + "install_benchmark_client: true\n")
+
+        result = CliRunner().invoke(cli, ["resolve-build-config", "--accelerator-family", "instinct"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["install_benchmark_client"] is True
+
+
 class TestInstallEvaluationDeps:
     """The base config owns whether an image ships the evaluation backend."""
 
@@ -723,6 +752,175 @@ class TestInstallEvaluationDeps:
         )
 
         assert json.loads(ci_config.model_dump_json())["install_evaluation_deps"] is True
+
+
+class TestPerTargetCiFlags:
+    """Each base target declares its build options; CI derives its flags in one place."""
+
+    @staticmethod
+    def _targets(tmp_path, monkeypatch, **named):
+        monkeypatch.chdir(tmp_path)
+        write_base_config(tmp_path, "instinct", get_accelerator_case("instinct"))
+        for target_id, (tag, extra) in named.items():
+            write_named_base_target_config(
+                tmp_path,
+                "instinct",
+                target_id,
+                registry_host="docker.io",
+                base_registry_namespace="lmsysorg",
+                base_repository="sglang",
+                base_tag=tag,
+                extra=extra,
+            )
+        return {t.target_id: t for t in resolve_ci_base_image_targets("instinct")}
+
+    def test_a_base_can_run_the_smoke_test_without_the_aiter_prebuild(self, tmp_path, monkeypatch):
+        targets = self._targets(
+            tmp_path, monkeypatch, **{"sglang-gfx942": ("v1-mi30x", "prebuilt_aiter_kernels: false\n")}
+        )
+
+        assert targets[LEGACY_VLLM_BASE_TARGET_ID].aiter_supported is True
+        assert targets[LEGACY_VLLM_BASE_TARGET_ID].model_service_validation_supported is True
+        assert targets["sglang-gfx942"].aiter_supported is False
+        assert targets["sglang-gfx942"].model_service_validation_supported is True
+
+    def test_an_excluded_base_skips_both(self, tmp_path, monkeypatch):
+        targets = self._targets(tmp_path, monkeypatch, bentoml=("v1", ""))
+
+        assert targets["bentoml"].aiter_supported is False
+        assert targets["bentoml"].model_service_validation_supported is False
+
+    def test_gpu_architectures_follow_the_upstream_tag(self, tmp_path, monkeypatch):
+        targets = self._targets(
+            tmp_path,
+            monkeypatch,
+            **{
+                "sglang-gfx942": ("v1-rocm10-mi30x-20261028", ""),
+                "sglang-gfx950": ("v1-rocm10-mi35x-20261028", ""),
+            },
+        )
+
+        assert targets[LEGACY_VLLM_BASE_TARGET_ID].gfx_archs == []
+        assert targets["sglang-gfx942"].gfx_archs == ["gfx942"]
+        assert targets["sglang-gfx950"].gfx_archs == ["gfx950"]
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            field
+            for mixin in (BenchmarkClientMixin, EvaluationDepsMixin, AiterPrebuildMixin)
+            for field in mixin.model_fields
+        ],
+    )
+    def test_a_build_option_nested_under_base_image_is_reported(self, tmp_path, monkeypatch, caplog, key):
+        monkeypatch.chdir(tmp_path)
+        config_file = write_base_config(tmp_path, "instinct", get_accelerator_case("instinct"))
+        config_file.write_text(config_file.read_text() + f"  {key}: false\n")
+
+        with caplog.at_level(logging.WARNING):
+            resolve_ci_base_image_targets("instinct")
+
+        assert f"'{key}' under 'base_image:' has no effect" in caplog.text
+
+
+class TestProfilesMatchImageTag:
+    def _base(self, tmp_path: Path, *accelerators: str) -> Path:
+        base = tmp_path / "base" / "sglang-gfx942"
+        general = base / "profiles" / "general"
+        general.mkdir(parents=True)
+        for accelerator in accelerators:
+            profile = {"metadata": {"accelerator_model": accelerator}}
+            (general / f"sglang-{accelerator.lower()}.yaml").write_text(yaml.safe_dump(profile))
+        return base / "config.yaml"
+
+    def test_profiles_of_the_tag_architecture_pass(self, tmp_path):
+        config = self._base(tmp_path, "MI350X", "MI355X")
+        assert _check_profiles_match_image_tag(config, "v1-mi35x") == []
+
+    def test_a_profile_for_another_architecture_is_reported(self, tmp_path):
+        config = self._base(tmp_path, "MI300X", "MI355X")
+        assert _check_profiles_match_image_tag(config, "v1-mi30x") == [
+            f"{config}: image tag 'v1-mi30x' is built for gfx942 only, but profiles target gfx950"
+        ]
+
+    @pytest.mark.parametrize("spelling", ["mi300x", "0x74a1"])
+    def test_a_profile_is_checked_in_any_spelling_the_schema_accepts(self, tmp_path, spelling):
+        config = self._base(tmp_path, "MI355X", spelling)
+        assert _check_profiles_match_image_tag(config, "v1-mi35x") == [
+            f"{config}: image tag 'v1-mi35x' is built for gfx950 only, but profiles target gfx942"
+        ]
+
+    @pytest.mark.parametrize("accelerator", ["V710", "MI999X"])
+    def test_a_profile_without_a_known_architecture_is_reported(self, tmp_path, accelerator):
+        config = self._base(tmp_path, "MI355X", accelerator)
+        assert _check_profiles_match_image_tag(config, "v1-mi35x") == [
+            f"{config}: image tag 'v1-mi35x' is built for gfx950 only, but sglang-{accelerator.lower()}.yaml "
+            f"targets {accelerator!r}, which has no known GPU architecture"
+        ]
+
+    def test_a_tag_without_an_architecture_is_not_checked(self, tmp_path):
+        config = self._base(tmp_path, "MI300X", "MI355X")
+        assert _check_profiles_match_image_tag(config, "v0.28.0") == []
+
+    _TEMPLATES = "templates:\n  deployment: docs/templates/DEPLOYMENT.md\n  readme: docs/templates/README.md\n"
+    _GFX950_BASE_CONFIG = (
+        "base_image:\n"
+        "  registry_host: docker.io\n"
+        "  base_registry_namespace: lmsysorg\n"
+        "  base_repository: sglang-rocm\n"
+        "  base_tag: v0.5.22-rocm10-mi35x-20261028\n" + _TEMPLATES
+    )
+
+    def _model_on_gfx950_base(self, tmp_path: Path, *accelerators: str) -> Path:
+        """A model AIM built on the gfx950 SGLang base, with one profile per accelerator."""
+        base = tmp_path / "instinct" / "base" / "sglang-gfx950"
+        base.mkdir(parents=True)
+        (base / "config.yaml").write_text(self._GFX950_BASE_CONFIG)
+        model = tmp_path / "instinct" / "Org" / "Model"
+        (model / "profiles").mkdir(parents=True)
+        (model / "config.yaml").write_text(
+            "base_image:\n"
+            "  registry_host: docker.io\n"
+            "  base_registry_namespace: silogenai\n"
+            "  base_repository: aim-instinct-sglang-gfx950-base\n"
+            '  base_tag: "2026.17.0-pr1789-rc3"\n' + self._TEMPLATES
+        )
+        for accelerator in accelerators:
+            profile = {"metadata": {"accelerator_model": accelerator}}
+            (model / "profiles" / f"sglang-{accelerator.lower()}-bf16-tp1-latency.yaml").write_text(
+                yaml.safe_dump(profile)
+            )
+        return model / "config.yaml"
+
+    def test_validate_fails_on_a_profile_for_another_architecture(self, runner, tmp_path):
+        config = self._base(tmp_path, "MI300X")
+        config.write_text(self._GFX950_BASE_CONFIG)
+
+        result = runner.invoke(cli, ["validate", str(config)])
+
+        assert result.exit_code == 1
+        assert (
+            f"ERROR: {config}: image tag 'v0.5.22-rocm10-mi35x-20261028' is built for gfx950 only, "
+            "but profiles target gfx942"
+        ) in result.output
+
+    def test_validate_fails_on_a_model_profile_for_another_architecture_than_its_base(self, runner, tmp_path):
+        config = self._model_on_gfx950_base(tmp_path, "MI355X", "MI300X")
+
+        result = runner.invoke(cli, ["validate", str(config)])
+
+        assert result.exit_code == 1
+        assert (
+            f"ERROR: {config} (base image aim-instinct-sglang-gfx950-base): image tag "
+            "'v0.5.22-rocm10-mi35x-20261028' is built for gfx950 only, but profiles target gfx942"
+        ) in result.output
+
+    def test_validate_passes_a_model_whose_profiles_match_its_base(self, runner, tmp_path):
+        config = self._model_on_gfx950_base(tmp_path, "MI350X", "MI355X")
+
+        result = runner.invoke(cli, ["validate", str(config)])
+
+        assert result.exit_code == 0, result.output
 
 
 class TestBaseImageTargetNormalization:

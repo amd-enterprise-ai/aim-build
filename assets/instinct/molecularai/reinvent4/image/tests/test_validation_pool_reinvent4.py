@@ -363,6 +363,10 @@ def test_a_dead_worker_makes_the_pool_unusable_and_everything_is_reaped(pool_mod
 
 def test_a_hung_worker_times_out_and_is_killed(pool_module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pool_module, "CHUNK_TIMEOUT_SECONDS", 1.0)
+    # The hung worker is blocked synchronously inside a chunk, so it never exits on its own; shutdown
+    # always burns the full grace window before escalating to SIGTERM. Shrink it so the test doesn't
+    # have to wait out the real-world grace period to prove the escalation path works.
+    monkeypatch.setattr(pool_module, "TERMINATE_GRACE_SECONDS", 0.2)
     hung = pool_module.ValidationPool(2)
     hung.start()
     pids = [r["pid"] for r in hung.worker_reports]

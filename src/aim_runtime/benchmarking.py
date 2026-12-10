@@ -6,8 +6,8 @@
 """
 AIM Benchmarking Script
 
-Benchmarking script for AIM LLM service. Uses vLLM bench
-and collects detailed performance metrics.
+Benchmarking script for AIM LLM service. Uses ``vllm bench serve`` for every
+LLM engine and collects detailed performance metrics.
 """
 
 import csv
@@ -69,6 +69,53 @@ METRIC_PATTERNS = {
     "p90_e2el": re.compile(r"P90 E2EL.*?:\s*([\d.]+)"),
     "p99_e2el": re.compile(r"P99 E2EL.*?:\s*([\d.]+)"),
 }
+
+#: Command that runs ``vllm bench serve``. A bare name resolves on ``PATH``,
+#: which is what vLLM images provide.
+BENCH_CLIENT_COMMAND = "vllm"
+
+#: Environment variable that overrides the client command at runtime.
+BENCH_CLIENT_COMMAND_ENV = "AIM_BENCH_CLIENT_COMMAND"
+
+#: Where a base whose serving environment has no vLLM (SGLang) installs the
+#: client: a CPU-only vLLM in its own virtualenv, so every LLM engine is measured
+#: by the same client. Must match the path in docker/Dockerfile.aim-instinct-base.
+IN_IMAGE_BENCH_CLIENT_COMMAND = "/workspace/tools/bench-venv/bin/vllm"
+
+
+def bench_client_command() -> list[str]:
+    """Return the argv that runs vLLM's CLI for ``vllm bench serve``.
+
+    ``AIM_BENCH_CLIENT_COMMAND`` wins, then the image's benchmark-client
+    virtualenv if it has one, then ``vllm`` on ``PATH``. The variable is parsed
+    as a shell word list, so it may carry an interpreter as well as a path.
+    """
+    command = os.environ.get(BENCH_CLIENT_COMMAND_ENV)
+    if not command:
+        in_image = Path(IN_IMAGE_BENCH_CLIENT_COMMAND)
+        command = str(in_image) if in_image.is_file() else BENCH_CLIENT_COMMAND
+    return shlex.split(command)
+
+
+#: Seconds to wait for ``vllm --version``, which imports the client's torch first.
+BENCH_CLIENT_VERSION_TIMEOUT = 120
+
+
+def bench_client_version(command: list[str]) -> Optional[str]:
+    """The version the benchmark client reports for itself, or None when it cannot report one."""
+    try:
+        result = subprocess.run(
+            [*command, "--version"], capture_output=True, text=True, timeout=BENCH_CLIENT_VERSION_TIMEOUT
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        logger.warning(f"Could not read the benchmark client's version: {error}")
+        return None
+    lines = result.stdout.strip().splitlines()
+    if result.returncode != 0 or not lines:
+        logger.warning(f"The benchmark client reported no version (exit code {result.returncode})")
+        return None
+    return lines[-1].strip()
+
 
 # CSV header matching Jenkins pipeline output
 CSV_HEADER = [
@@ -394,7 +441,7 @@ class AIMBenchmark:
         if pooling and pooling.bench_dataset and dataset_name == "random":
             dataset_name = pooling.bench_dataset
         cmd = [
-            "vllm",
+            *bench_client_command(),
             "bench",
             "serve",
             "--model",
@@ -508,6 +555,12 @@ class AIMBenchmark:
             "benchmark_configs": [],
             "overall_success": False,
         }
+
+        client = bench_client_command()
+        results["bench_client"] = {"command": shlex.join(client), "version": bench_client_version(client)}
+        logger.info(
+            f"Benchmark client: {results['bench_client']['command']}, version {results['bench_client']['version']}"
+        )
 
         # Start benchmarking
         # Model discovery

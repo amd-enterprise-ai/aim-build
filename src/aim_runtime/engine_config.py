@@ -13,6 +13,7 @@ YAML entry in engines.yaml.
 import logging
 from pathlib import Path
 
+import yaml
 from pydantic import BaseModel, ConfigDict
 
 from aim_common import Engine
@@ -69,3 +70,38 @@ def load_engine_config(engine: Engine, config_dir: str) -> EngineConfig:
 
     raw = engines[engine.value]
     return EngineConfig(**raw, engine=engine)
+
+
+class EngineSelectionError(ValueError):
+    """The engine named by ``AIM_ENGINE``, ``--engine`` or the image's engines.yaml cannot be selected."""
+
+
+def sole_engine(config_dir: str) -> Engine | None:
+    """The engine an image serves: the one engine its engines.yaml defines.
+
+    A base image ships the ``engines.yaml`` of its own target, so an image with
+    one engine needs no ``AIM_ENGINE`` to start it. Returns None only when there
+    is no engines.yaml, which is the case outside an AIM image.
+
+    Raises:
+        EngineSelectionError: If engines.yaml cannot be read, or does not define
+            exactly one known engine. Such an image is ambiguous, and a default
+            engine would run something other than what the image was built for.
+    """
+    engines_path = Path(config_dir) / "engines.yaml"
+    if not engines_path.is_file():
+        return None
+    try:
+        engines = read_yaml(engines_path)
+    except (ValueError, yaml.YAMLError) as error:
+        raise EngineSelectionError(f"{engines_path} cannot be read: {error}") from error
+    if len(engines) != 1:
+        raise EngineSelectionError(
+            f"{engines_path} defines {len(engines)} engines ({', '.join(engines) or 'none'}); "
+            "set AIM_ENGINE or --engine to choose one"
+        )
+    name = next(iter(engines))
+    try:
+        return Engine(name)
+    except ValueError:
+        raise EngineSelectionError(f"{engines_path} defines unknown engine '{name}'") from None

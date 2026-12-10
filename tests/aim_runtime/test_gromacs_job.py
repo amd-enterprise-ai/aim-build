@@ -23,7 +23,8 @@ import time
 from pathlib import Path
 
 import pytest
-import yaml
+
+from aim_common import yaml_io
 
 ASSET = Path(__file__).resolve().parents[2] / "assets/instinct/gromacs/gromacs"
 SRC = ASSET / "image/src"
@@ -211,7 +212,8 @@ def test_signal_is_forwarded_and_exit_is_128_plus_n(tmp_path, fake_gmx, sig):
     assert (out / ".work/md.cpt").exists()  # checkpoint kept for resume
 
 
-def test_stuck_child_is_killed_after_grace(tmp_path, fake_gmx):
+def test_stuck_child_is_killed_after_grace(tmp_path, fake_gmx, monkeypatch):
+    monkeypatch.setattr(runner, "KILL_GRACE_SECONDS", 0.05)
     t = _send_after_ready(tmp_path / "out/gromacs.log", signal.SIGTERM)
     rc, _ = _run(tmp_path, "hang")
     t.join()
@@ -375,7 +377,7 @@ def test_entrypoint_as_pid1_style_subprocess_sigterm(tmp_path):
 
 @pytest.mark.parametrize("path", sorted((ASSET / "profiles").glob("*.yaml")), ids=lambda p: p.name)
 def test_profile_engine_args_are_accepted_settings(path):
-    prof = yaml.safe_load(path.read_text())
+    prof = yaml_io.safe_load(path.read_text())
     assert prof["metadata"]["job_type"] == "long_running"  # declared per profile
     assert "hardware_requirements" not in prof
     parsed = entrypoint.parse_engine_args(json.dumps(prof["engine_args"]))  # same keys as AIM_ENGINE_ARGS
@@ -387,7 +389,7 @@ def test_profile_engine_args_are_accepted_settings(path):
 def test_only_single_gpu_profiles_ship():
     """Multi-GPU (ntmpi > 1) has not been run on this image, so no profile for it ships."""
     counts = {
-        yaml.safe_load(p.read_text())["metadata"]["accelerator_count"] for p in (ASSET / "profiles").glob("*.yaml")
+        yaml_io.safe_load(p.read_text())["metadata"]["accelerator_count"] for p in (ASSET / "profiles").glob("*.yaml")
     }
     assert counts == {1}
 
@@ -402,7 +404,7 @@ def test_builder_stages_install_rocm_thrust_packages():
 
 
 def test_job_type_not_in_metadata_yaml():
-    meta = yaml.safe_load((ASSET / "metadata.yaml").read_text())
+    meta = yaml_io.safe_load((ASSET / "metadata.yaml").read_text())
     assert "job_type" not in meta["com"]["amd"]["aim"]  # job_type lives in the profile YAML
 
 
@@ -432,7 +434,7 @@ def test_base_image_and_source_are_pinned():
     text = (ASSET / "image/Dockerfile").read_text()
     tag = re.search(r"^ARG BASE_IMAGE=rocm/dev-ubuntu-24\.04:(\S+)$", text, re.M).group(1)
     assert tag != "latest" and re.fullmatch(r"7\.2\.\d+", tag)
-    cfg = yaml.safe_load((ASSET / "config.yaml").read_text())["base_image"]
+    cfg = yaml_io.safe_load((ASSET / "config.yaml").read_text())["base_image"]
     assert cfg["base_tag"] == tag
     sha = "924b96a7ac69a2e84cf2b73374f82d1f2eeab68a"
     assert re.findall(r"^ARG GROMACS_REF=(\S+)$", text, re.M) == [sha, sha]  # both build stages
@@ -631,7 +633,7 @@ CI_INPUT = ASSET / "image/tests/ci-input"
 
 def test_profile_env_vars_do_not_conflict_with_runner_defaults(monkeypatch):
     """runner.py uses setdefault, so the profile values must equal the defaults."""
-    profile_env = yaml.safe_load((ASSET / "profiles/job-mi300x-fp32-tp1-throughput.yaml").read_text())["env_vars"]
+    profile_env = yaml_io.safe_load((ASSET / "profiles/job-mi300x-fp32-tp1-throughput.yaml").read_text())["env_vars"]
     for key, value in profile_env.items():
         monkeypatch.delenv(key, raising=False)
         assert runner._build_gmx_env(24)[key] == value
@@ -643,7 +645,7 @@ def _stage_and_run(tmp_path, monkeypatch, case, input_dir):
     os.environ["FAKE_MODE"] = "tprcheck"
     env_file = CI_INPUT / f"{case}.env.yaml"
     case_env = (
-        {str(key): str(value) for key, value in (yaml.safe_load(env_file.read_text()) or {}).items()}
+        {str(key): str(value) for key, value in (yaml_io.safe_load(env_file.read_text()) or {}).items()}
         if env_file.is_file()
         else {}
     )
@@ -680,5 +682,5 @@ def test_small_case_runs_and_populates_output(tmp_path, fake_gmx, monkeypatch):
     (staged / "run.tpr").write_bytes(b"\x00\x00\x00\x0dsynthetic stand-in for the real run.tpr")
     rc, out = _stage_and_run(tmp_path, monkeypatch, "small", staged)
     assert rc == 0
-    nsteps = json.loads(yaml.safe_load((CI_INPUT / "small.env.yaml").read_text())["AIM_ENGINE_ARGS"])["nsteps"]
+    nsteps = json.loads(yaml_io.safe_load((CI_INPUT / "small.env.yaml").read_text())["AIM_ENGINE_ARGS"])["nsteps"]
     assert f"-nsteps {nsteps}" in (out / "md.argv").read_text()

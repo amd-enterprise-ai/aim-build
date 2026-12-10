@@ -16,12 +16,14 @@ import pytest
 from click.testing import CliRunner
 
 import entrypoint
-from aim_common import Engine, Precision
+from aim_common import Engine, GPUModel, Precision
 from aim_common.object_model import Modality
 from aim_runtime.accelerator_detector import AcceleratorDetectionResult
 from aim_runtime.config import AIMConfig
+from aim_runtime.engine_config import EngineSelectionError
 from aim_runtime.harness import HarnessResult
 from aim_runtime.object_model import AcceleratorFamily, AcceleratorModel, AcceleratorType
+from aim_runtime.profile_selector import ProfileEngineMismatch, ProfileSelector
 from aim_utils.yaml_utils import load_yaml_string
 from entrypoint import cli
 
@@ -676,6 +678,56 @@ class TestResolveProfileDict:
             assert entrypoint._resolve_profile_dict(None) == {}
 
         assert "AIM_PROFILE_ID" not in os.environ
+
+    def test_an_engine_that_cannot_be_selected_is_not_swallowed(self):
+        """Only an unavailable profile falls back; an invalid engine must not reach harness discovery as vLLM."""
+        with patch("entrypoint.AIMConfig.from_environment", side_effect=EngineSelectionError("bad engine")):
+            with pytest.raises(EngineSelectionError, match="bad engine"):
+                entrypoint._resolve_profile_dict(None)
+
+    def test_an_explicit_profile_of_another_engine_is_not_swallowed(self, tmp_path, monkeypatch):
+        """A profile written for another engine stops the command instead of falling back to a minimal profile."""
+        monkeypatch.delenv("AIM_PROFILE_ID", raising=False)
+        profile_id = "general/vllm_omni-mi300x-fp16-tp1-latency"
+        profile = tmp_path / f"{profile_id}.yaml"
+        profile.parent.mkdir(parents=True)
+        profile.write_text(
+            "metadata:\n  accelerator_count: 1\n  accelerator_model: MI300X\n  accelerator_type: gpu\n"
+            "  engine: vllm_omni\n  metric: latency\n  precision: fp16\n  type: general\n"
+            "engine_args: {}\nenv_vars: {}\n",
+            encoding="utf-8",
+        )
+        config = AIMConfig(
+            model_id="org/model", engine=Engine.VLLM, profile_id=profile_id, profile_base_path=str(tmp_path)
+        )
+        with patch("aim_runtime.accelerator_detector.GPUDetector") as detector:
+            detector.return_value = Mock(all_gpus_idle=True, has_gpus=True, gpu_models=[GPUModel.MI300X], gpu_count=1)
+            runtime = Mock(profile_selector=ProfileSelector(config))
+        with (
+            patch("entrypoint.AIMConfig.from_environment", return_value=config),
+            patch("entrypoint.AIMRuntime", return_value=runtime),
+        ):
+            with pytest.raises(ProfileEngineMismatch, match="is written for vllm_omni, not the configured engine vllm"):
+                entrypoint._resolve_profile_dict(profile_id)
+
+    def test_an_unreadable_engines_yaml_is_not_swallowed(self, tmp_path, monkeypatch):
+        (tmp_path / "engines.yaml").write_text("vllm: [unclosed\n")
+        monkeypatch.delenv("AIM_ENGINE", raising=False)
+        monkeypatch.delenv("AIM_ID", raising=False)
+        monkeypatch.setenv("AIM_MODEL_ID", "org/model")
+        with patch("aim_runtime.config.DEFAULT_CONFIG_PATH", str(tmp_path)):
+            with pytest.raises(EngineSelectionError, match="cannot be read"):
+                entrypoint._resolve_profile_dict(None)
+
+    def test_list_checks_rejects_an_unknown_engine(self, runner, monkeypatch):
+        monkeypatch.setenv("AIM_MODEL_ID", "org/model")
+        monkeypatch.delenv("AIM_ID", raising=False)
+        monkeypatch.setenv("AIM_ENGINE", "vllm-omni")
+
+        result = runner.invoke(cli, ["list-checks", "--output-format", "json"])
+
+        assert result.exit_code == 1
+        assert "tool_invocation" not in result.output
 
 
 class TestBenchmarkCommand:

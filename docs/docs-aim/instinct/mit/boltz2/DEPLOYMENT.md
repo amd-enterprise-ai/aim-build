@@ -36,7 +36,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview
 ```
 
 ### 1.2 Customizing deployment with environment variables
@@ -54,7 +54,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8080:8080 \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview
 ```
 
 Without `AIM_PROFILE_ID`, the runtime selects a profile from the detected hardware.
@@ -80,7 +80,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview
 ```
 
 The first start is slower than later starts, because it downloads the weights. Size the volume for the model
@@ -114,7 +114,7 @@ spec:
     spec:
       containers:
         - name: minimal-aim-deployment
-          image: amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview
+          image: amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview
           imagePullPolicy: Always
           env:
             - name: AIM_ID
@@ -922,7 +922,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview
 ```
 
 Section 1.1 describes how the runtime uses `AIM_PROFILE_ID`. If the profile uses a different number of accelerators
@@ -936,7 +936,7 @@ A general help command is available as follows:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview \
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview \
   --help
 ```
 
@@ -944,7 +944,7 @@ A help command for specific subcommands is also available:
 
 ```bash
 docker run \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview \
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview \
   <subcommand> --help
 ```
 
@@ -959,7 +959,7 @@ docker run \
   --device=/dev/kfd --device=/dev/dri \
   --group-add video --ipc=host \
   -p 8000:8000 \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview
 ```
 
 ### 6.3 Checking profile selection results
@@ -972,7 +972,7 @@ docker run \
   -e AIM_ACCELERATOR_COUNT=1 \
   -e AIM_PRECISION=bf16 \
   -e AIM_ACCELERATOR_MODEL=MI300X \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview \
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview \
   dry-run
 ```
 
@@ -980,7 +980,7 @@ docker run \
 
 ```bash
 docker run \
-  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.24.0-preview \
+  amdenterpriseai/aim-instinct-model-mit-boltz2:2026.32.0-preview \
   list-profiles
 ```
 

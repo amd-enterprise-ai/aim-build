@@ -40,6 +40,7 @@ class Engine(StrEnum):
     """
 
     BENTOML = "bentoml"
+    SGLANG = "sglang"
     VLLM = "vllm"
     VLLM_OMNI = "vllm_omni"
     JOB = "job"  # Long-running job container (no HTTP server)
@@ -180,10 +181,36 @@ class AcceleratorType(StrEnum):
 
 
 class AcceleratorFamily(ParseableStrEnum):
+    """An accelerator family: a directory under ``assets/`` and the prefix of its image names.
+
+    ``instinct-gfx942`` and ``instinct-gfx950`` hold the AIMs and bases whose upstream image
+    serves one Instinct GPU architecture (SGLang). They build with the Instinct Dockerfile and
+    dependency lock (:func:`parent_accelerator_family`).
+    """
+
     EPYC = "epyc"
     INSTINCT = "instinct"
     RADEON = "radeon"
     CPU = "cpu"
+    INSTINCT_GFX942 = "instinct-gfx942"
+    INSTINCT_GFX950 = "instinct-gfx950"
+
+
+# Families that build with the Dockerfile and dependency lock of another family.
+_PARENT_ACCELERATOR_FAMILY: dict[AcceleratorFamily, AcceleratorFamily] = {
+    AcceleratorFamily.INSTINCT_GFX942: AcceleratorFamily.INSTINCT,
+    AcceleratorFamily.INSTINCT_GFX950: AcceleratorFamily.INSTINCT,
+}
+
+
+def parent_accelerator_family(family: AcceleratorFamily) -> AcceleratorFamily:
+    """The family whose Dockerfile and dependency lock ``family`` builds with: itself, or Instinct."""
+    return _PARENT_ACCELERATOR_FAMILY.get(family, family)
+
+
+def child_accelerator_families(family: AcceleratorFamily) -> frozenset[AcceleratorFamily]:
+    """The families that build with ``family``'s Dockerfile and dependency lock, ``family`` included when it is its own parent."""
+    return frozenset(f for f in AcceleratorFamily if parent_accelerator_family(f) == family)
 
 
 class AcceleratorModel(StrEnum):

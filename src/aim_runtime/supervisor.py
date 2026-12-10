@@ -24,7 +24,13 @@ class _SupervisorTermination(Exception):
 
 
 class EngineSupervisor:
-    """Launch and supervise one engine process group."""
+    """Launch and supervise one engine process group.
+
+    ``signal_process_group`` selects where SIGTERM/SIGINT go: the whole engine
+    process group, or only the engine's main process for engines that stop
+    their own workers (see ``BaseEngine.SIGNAL_PROCESS_GROUP``). The group is
+    always killed once the engine exits or overruns its shutdown grace period.
+    """
 
     def __init__(
         self,
@@ -33,8 +39,10 @@ class EngineSupervisor:
         watcher: Any = None,
         on_ready: Callable[[Any], None] | None = None,
         reap_orphans: Callable[..., None] | None = None,
+        signal_process_group: bool = True,
     ) -> None:
         self.command_list = command_list
+        self.signal_process_group = signal_process_group
         self.watcher = watcher
         self.on_ready = on_ready
         self.reap_orphans = reap_orphans or self._reap_orphans
@@ -86,10 +94,14 @@ class EngineSupervisor:
     def _forward_signal(self, signum: int, _frame: Any) -> None:
         assert self.process is not None
         assert self.pgid is not None
-        logger.info("Forwarding signal %s to engine process group (pgid %s)", signum, self.pgid)
         self.terminating.set()
         try:
-            os.killpg(self.pgid, signum)
+            if self.signal_process_group:
+                logger.info("Forwarding signal %s to engine process group (pgid %s)", signum, self.pgid)
+                os.killpg(self.pgid, signum)
+            else:
+                logger.info("Forwarding signal %s to engine main process (pid %s)", signum, self.process.pid)
+                self.process.send_signal(signum)
         except ProcessLookupError:
             # The engine group already exited; there is nothing to forward.
             pass

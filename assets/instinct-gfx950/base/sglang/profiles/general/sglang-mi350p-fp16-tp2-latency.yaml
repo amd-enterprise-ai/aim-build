@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+metadata:
+  accelerator_count: 2
+  accelerator_model: MI350P
+  accelerator_type: gpu
+  engine: sglang
+  metric: latency
+  precision: fp16
+  type: general
+engine_args:
+  mem-fraction-static: 0.88
+  tp-size: 2
+env_vars:
+  TORCH_BLAS_PREFER_HIPBLASLT: '1'

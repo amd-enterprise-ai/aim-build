@@ -98,6 +98,35 @@ class TestEngineSupervisor:
         reap.assert_called_once()
         proc.send_signal.assert_not_called()
 
+    def test_shutdown_signals_can_go_to_the_main_process_only(self):
+        proc = Mock()
+        proc.pid = 1234
+        proc.wait.return_value = 0
+        handlers = {}
+
+        def register_handler(signum, handler):
+            handlers[signum] = handler
+
+        supervisor = EngineSupervisor(["engine", "serve"], signal_process_group=False)
+        with (
+            patch("subprocess.Popen", return_value=proc),
+            patch("os.getpgid", return_value=5678),
+            patch("signal.signal", side_effect=register_handler),
+            patch("os.killpg") as killpg,
+        ):
+            assert supervisor.run() == 0
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+        assert proc.send_signal.call_args_list == [call(signal.SIGTERM)]
+        assert killpg.call_args_list == [call(5678, signal.SIGKILL)]
+
+    def test_engines_choose_where_shutdown_signals_go(self):
+        from aim_runtime.engines import BentomlEngine, SglangEngine, VllmEngine, VllmOmniEngine
+
+        assert VllmEngine.SIGNAL_PROCESS_GROUP and VllmOmniEngine.SIGNAL_PROCESS_GROUP
+        assert BentomlEngine.SIGNAL_PROCESS_GROUP
+        assert not SglangEngine.SIGNAL_PROCESS_GROUP
+
 
 class TestEngineSupervisorWait:
     def test_normal_exit_returns_code(self):

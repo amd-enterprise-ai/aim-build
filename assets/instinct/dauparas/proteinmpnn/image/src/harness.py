@@ -75,6 +75,7 @@ HEALTH_ENDPOINT = "/health"
 # BentoML built-in; /health forwards to it, so either answer means ready.
 BENTOML_HEALTHZ_ENDPOINT = "/healthz"
 INFERENCE_ENDPOINT = "/v1/inference"
+HEALTH_POLL_S = 2.0
 
 
 PROTEIN_ALPHABET = frozenset("ACDEFGHIKLMNPQRSTVWYX")
@@ -243,7 +244,8 @@ class ProteinMPNNHarness(ModelHarness):
                 except (HTTPError, URLError, OSError) as exc:
                     # Not ready yet (connection refused, 503 while starting): retry until the deadline.
                     logger.debug("Health probe %s not ready: %s", endpoint, exc)
-            time.sleep(2.0)
+            # Capped so a short timeout_seconds doesn't overshoot the deadline by a full poll interval.
+            time.sleep(min(HEALTH_POLL_S, max(0.0, deadline - time.monotonic())))
         return False
 
     def validate(self, config: HarnessConfig) -> HarnessResult:

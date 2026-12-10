@@ -1,0 +1,41 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+#
+# SGLang profile for Qwen3-32B on one MI300X, written in SGLang's own
+# flags. Its settings mirror the vLLM profile vllm-mi300x-bf16-tp1-latency.yaml
+# and are not tuned yet.
+#
+# It lives here, not in assets/instinct/Qwen/Qwen3-32B/profiles/, until CI
+# builds one image per (model, engine): CI validates every profile of a model
+# against the model's vLLM image.
+
+aim_id: Qwen/Qwen3-32B
+model_id: Qwen/Qwen3-32B
+metadata:
+  accelerator_count: 1
+  accelerator_model: MI300X
+  accelerator_type: gpu
+  engine: sglang
+  features:
+  - reasoning
+  - tool-calling
+  metric: latency
+  precision: bf16
+  type: unoptimized
+engine_args:
+  chunked-prefill-size: 1024
+  context-length: 32768
+  dtype: bfloat16
+  log-level-http: warning
+  max-running-requests: 512
+  mem-fraction-static: 0.88
+  reasoning-parser: qwen3
+  tool-call-parser: hermes
+  tp-size: 1
+  watchdog-timeout: 900
+env_vars:
+  HSA_NO_SCRATCH_RECLAIM: '1'
+  NCCL_MIN_NCHANNELS: '112'
+  SGLANG_USE_AITER: '1'
+  TORCH_BLAS_PREFER_HIPBLASLT: '1'

@@ -5,7 +5,7 @@
 """
 Runs one evaluation end to end, and writes the results out.
 
-:class:`AIMEvaluation` is what both consumers call — ``VLLMHarness.evaluate()``
+:class:`AIMEvaluation` is what both consumers call — ``OpenAICompatibleHarness.evaluate()``
 in the image and the CI delegator in the pipeline — so everything either of them
 would otherwise repeat lives here: phase order, what is fatal, what is advisory,
 what environment the backend inherits, and which files an evaluation leaves

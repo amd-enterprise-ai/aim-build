@@ -48,6 +48,10 @@ logger = logging.getLogger(__name__)
 HEALTH_PATH = "/health"
 PREDICT_PATH = "/v1/inference"
 HEALTH_POLL_S = 2.0
+#: Poll interval while concurrent requests are in flight. The loop always sleeps once before
+#: re-checking, so this is a floor on check_concurrent_requests's runtime even when every request
+#: finishes instantly.
+CONCURRENT_POLL_S = 1.0
 
 TIMESTEP_HOURS = 6
 N320_POINTS = 542080
@@ -650,7 +654,7 @@ class AifsHarness(ModelHarness):
             healthy = True
             while not all(f.done() for f in futures):
                 healthy = self._health_ok(url) and healthy
-                time.sleep(1.0)
+                time.sleep(CONCURRENT_POLL_S)
             results = [(s, f.result()) for s, f in zip(steps, futures)]
         problems, paths = [], []
         for want, (status, payload) in results:

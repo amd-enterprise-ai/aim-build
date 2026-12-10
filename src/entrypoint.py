@@ -40,7 +40,8 @@ os.environ["VLLM_LOGGING_LEVEL"] = root_log_level
 
 from aim_runtime.accelerator_detector import AcceleratorDetector  # noqa: E402
 from aim_runtime.aim_runtime import AIMRuntime  # noqa: E402
-from aim_runtime.config import AIMConfig  # noqa: E402
+from aim_runtime.config import SERVING_ENGINES, AIMConfig  # noqa: E402
+from aim_runtime.engine_config import EngineSelectionError  # noqa: E402
 from aim_runtime.object_model import AcceleratorFamily, AcceleratorModel, AcceleratorType  # noqa: E402
 from aim_runtime.profile_selector import ProfileCompatibilityState, ProfileSelector  # noqa: E402
 
@@ -53,9 +54,19 @@ logger = logging.getLogger(__name__)
 
 
 @click.group(invoke_without_command=True)
+@click.option(
+    "--engine",
+    type=click.Choice([engine.value for engine in SERVING_ENGINES], case_sensitive=False),
+    default=None,
+    help="Serving engine. Overrides AIM_ENGINE. Only profiles written for this engine are selected.",
+)
 @click.pass_context
-def cli(ctx):
+def cli(ctx, engine):
     """AIM Runtime - Profile selection and command generation."""
+    # Every subcommand builds its config from the environment, so the option
+    # reaches all of them through AIM_ENGINE.
+    if engine:
+        os.environ["AIM_ENGINE"] = engine.lower()
     # If no subcommand is provided, default to serve
     if ctx.invoked_subcommand is None:
         ctx.invoke(serve)
@@ -462,8 +473,8 @@ def _benchmark_via_harness(
     """Run the benchmark through the discovered ModelHarness and exit.
 
     This is the single benchmark flow for every image. It discovers the active
-    harness — a custom one for specialized images, otherwise the shipped
-    :class:`VLLMHarness` — and delegates the run to it, so the CLI drives
+    harness — a custom one for specialized images, otherwise the one shipped
+    for the engine, such as :class:`VLLMHarness` — and delegates the run to it, so the CLI drives
     standard and specialized harnesses identically. The CLI owns process
     lifecycle (starting a local server when no service URL is given) and writes
     the ``HarnessResult`` to ``harness_benchmark_results.json``.
@@ -563,7 +574,7 @@ def benchmark(service_url, timeout_seconds, config_file, output_dir, startup_tim
     """Run the benchmark suite against a running AIM service.
 
     The benchmark is always delegated to the discovered ModelHarness — a custom
-    harness for specialized images, otherwise the shipped ``VLLMHarness`` — so
+    harness for specialized images, otherwise the one shipped for the engine — so
     the CLI drives standard and specialized harnesses through the same path.
     """
     try:
@@ -892,13 +903,13 @@ def _load_config_yaml(path: str | None) -> dict:
     """
     if not path:
         return {}
-    import yaml
+    from aim_common import yaml_io
 
     config_path = Path(path)
     if not config_path.is_file():
         raise click.BadParameter(f"Config file not found: {path}", param_hint="'--config'")
     with open(config_path) as fh:
-        data = yaml.safe_load(fh)
+        data = yaml_io.safe_load(fh)
     if not isinstance(data, dict):
         raise click.BadParameter(
             f"Config file must contain a YAML mapping, got {type(data).__name__}", param_hint="'--config'"
@@ -939,6 +950,8 @@ def _resolve_profile_dict(profile_name: str | None) -> dict:
             "port": int(os.getenv("AIM_PORT", "8000")),
         }
         return profile_dict
+    except EngineSelectionError:
+        raise
     except Exception:
         logger.debug("Profile resolution failed — returning minimal dict", exc_info=True)
         return {"profile_id": profile_name} if profile_name else {}

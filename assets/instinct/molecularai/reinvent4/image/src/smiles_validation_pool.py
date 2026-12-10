@@ -55,6 +55,12 @@ CHUNK_TIMEOUT_SECONDS = 120.0
 #: Seconds shutdown waits for killed workers to be reaped. Only a worker stuck in the kernel survives
 #: ``kill()``; shutdown then logs a warning and returns instead of blocking its caller.
 REAP_TIMEOUT_SECONDS = 5.0
+#: Seconds shutdown waits for a worker to exit on its own (via the executor's own queue-based
+#: signal) before escalating to SIGTERM. A worker blocked synchronously in a chunk (not polling
+#: the queue) never exits on its own, so this is the floor on how long shutdown takes for it.
+TERMINATE_GRACE_SECONDS = 5.0
+#: Seconds shutdown waits after SIGTERM before escalating to SIGKILL.
+KILL_GRACE_SECONDS = 2.0
 
 #: Environment variables emptied while the workers are spawned, so that nothing in a worker can see an accelerator.
 _ACCELERATOR_ENV = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
@@ -358,7 +364,7 @@ class ValidationPool:
         executor.shutdown(wait=False, cancel_futures=True)
         remaining = dict(sentinels)
         try:
-            for timeout, signal_name in ((5.0, "terminate"), (2.0, "kill")):
+            for timeout, signal_name in ((TERMINATE_GRACE_SECONDS, "terminate"), (KILL_GRACE_SECONDS, "kill")):
                 if not remaining:
                     break
                 deadline = time.monotonic() + timeout

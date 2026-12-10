@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from aim_common import Engine
-from aim_runtime.engine_config import EngineConfig, load_engine_config
+from aim_runtime.engine_config import EngineConfig, EngineSelectionError, load_engine_config, sole_engine
 from aim_runtime.engines import (
     VllmEngineArgsModel,
     engine_args_to_cli_list,
@@ -439,3 +439,41 @@ class TestVllmParserIntegration:
                 "distributed_executor_backend": "mp",
             }
         )
+
+
+class TestSoleEngine:
+    """sole_engine names the engine an image serves, and refuses to guess for an ambiguous image."""
+
+    @staticmethod
+    def _write(tmp_path, engines):
+        (tmp_path / "engines.yaml").write_text(dump_yaml(engines))
+        return str(tmp_path)
+
+    def test_one_engine(self, tmp_path):
+        assert sole_engine(self._write(tmp_path, {"vllm_omni": {"launch": "vllm serve --omni"}})) == Engine.VLLM_OMNI
+
+    def test_several_engines_are_an_error(self, tmp_path):
+        engines = {"vllm": {"launch": "vllm"}, "vllm_omni": {"launch": "vllm serve --omni"}}
+        with pytest.raises(ValueError, match="defines 2 engines .*vllm, vllm_omni.*set AIM_ENGINE or --engine"):
+            sole_engine(self._write(tmp_path, engines))
+
+    def test_unknown_engine_is_an_error(self, tmp_path):
+        with pytest.raises(ValueError, match="unknown engine 'llama_cpp'"):
+            sole_engine(self._write(tmp_path, {"llama_cpp": {"launch": "llama-server"}}))
+
+    def test_unreadable_file_is_an_error(self, tmp_path):
+        (tmp_path / "engines.yaml").write_text("- not\n- a mapping\n")
+        with pytest.raises(EngineSelectionError, match="top-level mapping"):
+            sole_engine(str(tmp_path))
+
+    def test_a_yaml_syntax_error_is_an_engine_selection_error(self, tmp_path):
+        (tmp_path / "engines.yaml").write_text("vllm: [unclosed\n")
+        with pytest.raises(EngineSelectionError, match="cannot be read"):
+            sole_engine(str(tmp_path))
+
+    def test_no_engines_is_an_error(self, tmp_path):
+        with pytest.raises(EngineSelectionError, match=r"defines 0 engines \(none\)"):
+            sole_engine(self._write(tmp_path, {}))
+
+    def test_missing_file_names_none(self, tmp_path):
+        assert sole_engine(str(tmp_path)) is None

@@ -215,6 +215,14 @@ class TestProbeApiHealth:
         assert probe.ready_time_seconds is not None
         assert not probe.check.warnings
 
+    @pytest.mark.parametrize("owned_by", ["vllm", "sglang", None])
+    def test_records_which_engine_serves_the_model(self, service, owned_by):
+        model = {"id": "stub", "object": "model"} | ({"owned_by": owned_by} if owned_by else {})
+        service.route("/v1/models", (200, {"object": "list", "data": [model]}))
+        service.route("/health", (200, None))
+
+        assert probe_api_health(service.url, timeout_seconds=5).served_by == owned_by
+
     def test_served_model_id_wins_over_profile_model_id(self, service):
         service.route("/v1/models", (200, models_body("/workspace/model-cache/quantized")))
         service.route("/health", (200, None))
@@ -233,14 +241,14 @@ class TestProbeApiHealth:
     def test_fails_when_no_model_is_served(self, service):
         service.route("/v1/models", (200, models_body()))
 
-        probe = probe_api_health(service.url, timeout_seconds=1, retry_interval=0.01)
+        probe = probe_api_health(service.url, timeout_seconds=0.05, retry_interval=0.01)
 
         assert not probe.check.success
         assert probe.model_id is None
         assert "served no models" in probe.check.detail
 
     def test_fails_when_service_unreachable(self):
-        probe = probe_api_health("http://127.0.0.1:1", timeout_seconds=1, retry_interval=0.01)
+        probe = probe_api_health("http://127.0.0.1:1", timeout_seconds=0.05, retry_interval=0.01)
 
         assert not probe.check.success
         assert probe.model_id is None
@@ -710,20 +718,36 @@ class TestStructuredOutput:
     def test_choice_passes_on_an_offered_label(self, service):
         service.route("/v1/chat/completions", (200, chat_body("Positive")))
 
-        assert check_structured_output_choice(service.url, "stub").success
+        assert check_structured_output_choice(service.url, "stub", engine="vllm").success
 
-    def test_choice_sends_the_constraint(self, service):
+    @pytest.mark.parametrize(
+        ("engine", "constraint"),
+        [
+            ("vllm", {"structured_outputs": {"choice": ["positive", "negative"]}}),
+            ("vllm_omni", {"structured_outputs": {"choice": ["positive", "negative"]}}),
+            ("sglang", {"regex": "(positive|negative)"}),
+        ],
+    )
+    def test_choice_sends_the_constraint_of_the_serving_engine(self, service, engine, constraint):
         service.route("/v1/chat/completions", (200, chat_body("positive")))
 
-        check_structured_output_choice(service.url, "stub")
+        check_structured_output_choice(service.url, "stub", engine=engine)
 
         _, payload = service.requests[0]
-        assert payload["structured_outputs"]["choice"] == ["positive", "negative"]
+        sent = {key: payload[key] for key in ("structured_outputs", "regex") if key in payload}
+        assert sent == constraint
+
+    def test_choice_is_skipped_for_an_engine_without_a_constraint(self, service):
+        result = check_structured_output_choice(service.url, "stub", engine="bentoml")
+
+        assert result.skipped
+        assert "bentoml" in result.detail
+        assert not service.requests
 
     def test_choice_fails_on_unconstrained_prose(self, service):
         service.route("/v1/chat/completions", (200, chat_body("The sentiment is clearly good!")))
 
-        result = check_structured_output_choice(service.url, "stub")
+        result = check_structured_output_choice(service.url, "stub", engine="vllm")
 
         assert not result.success
         assert "not one of positive, negative" in result.detail

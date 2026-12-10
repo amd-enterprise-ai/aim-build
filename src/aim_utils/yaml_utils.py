@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Type, TypeVar, Union, overload
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from aim_common import yaml_io
 from aim_common.compat import StrEnum
 
 T = TypeVar("T", bound=BaseModel)
@@ -118,11 +119,12 @@ def save_yaml(
             stream: Stream to write the data to.
         """
 
-        class CustomDumper(yaml.SafeDumper):
+        class CustomDumper(yaml_io.SafeDumper):
             pass
 
         def string_double_quoted(dumper: yaml.SafeDumper, data: Any):
-            return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
+            # The C emitter rejects str subclasses, so pass a plain str.
+            return dumper.represent_scalar("tag:yaml.org,2002:str", str(data), style='"')
 
         def none_as_empty(dumper, _):
             return dumper.represent_scalar("tag:yaml.org,2002:null", "")
@@ -139,7 +141,9 @@ def save_yaml(
             Dumper=CustomDumper,
             sort_keys=False,
             default_flow_style=False,
-            width=float("inf"),
+            # Effectively unlimited. float("inf") overflows the C emitter's int and
+            # -1 means unlimited only there; the pure-Python emitter treats it as 80.
+            width=2**31 - 1,
             allow_unicode=True,
         )
 
@@ -192,7 +196,7 @@ def read_yaml(path: Path, model: Optional[Type[T]] = None) -> Union[Dict[str, An
         raise ValueError(error_message)
 
     with open(path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+        data = yaml_io.safe_load(f)
     logger.debug(f"Read YAML from {path}")
 
     if model is not None:
@@ -207,12 +211,12 @@ def read_yaml(path: Path, model: Optional[Type[T]] = None) -> Union[Dict[str, An
 
 def dump_yaml(data: Any, **kwargs) -> str:
     """Serialize dict or a Python object to a YAML string (for stdout/logging, not file I/O)."""
-    return yaml.safe_dump(data, sort_keys=False, **kwargs)
+    return yaml_io.safe_dump(data, sort_keys=False, **kwargs)
 
 
 def load_yaml_string(content: str) -> Any:
     """Parse a YAML string (not a file) into a dict or Python object."""
-    return yaml.safe_load(content)
+    return yaml_io.safe_load(content)
 
 
 def get_yamls(yaml_dir_path: Path, subfolder: Optional[str] = None) -> List[Path]:

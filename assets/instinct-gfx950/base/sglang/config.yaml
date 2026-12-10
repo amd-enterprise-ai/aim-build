@@ -1,0 +1,29 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# SGLang base for gfx950 (MI350P, MI350X, MI355X). The -mi30x tag is the sglang target of instinct-gfx942.
+# profiles/general/ holds native SGLang profiles for this tag's GPUs only.
+# lmsysorg/sglang-rocm tags are dated daily builds of SGLang main; bump the date deliberately.
+base_image:
+  base_registry_namespace: lmsysorg
+  base_repository: sglang-rocm
+  base_tag: v0.5.22-rocm10-mi35x-20261028
+  registry_host: docker.io
+
+install_evaluation_deps: true
+
+# The serving environment has no vLLM; benchmarks run vLLM's client from its own virtualenv.
+install_benchmark_client: true
+
+# The prebuilt AITER bundle targets the vLLM upstream. SGLang compiles its AITER
+# kernels on first use, capped by the MAX_JOBS default of SglangEngine.
+prebuilt_aiter_kernels: false
+
+# Base docs are not published until the SGLang base is released.
+docs:
+  standalone: false
+
+templates:
+  deployment: docs/templates/DEPLOYMENT.sglang.md
+  readme: docs/templates/README.md

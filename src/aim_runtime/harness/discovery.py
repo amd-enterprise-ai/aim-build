@@ -8,10 +8,11 @@ Harness discovery — locate and instantiate the ModelHarness for this image.
 Discovery order:
   1. If ``/workspace/model/src/harness.py`` exists, dynamically import it
      and find a :class:`ModelHarness` subclass.
-  2. Otherwise, fall back to :class:`VLLMHarness`, the batteries-included
-     harness shipped with aim-runtime for standard vLLM-based images. The
-     fallback only applies to engines VLLMHarness can drive; for any other
-     engine a missing harness file is an error, not a default.
+  2. Otherwise, fall back to the harness shipped with aim-runtime for the
+     profile's engine (:mod:`aim_runtime.harness.registry`): :class:`VLLMHarness`
+     for vLLM and vLLM-Omni, :class:`SglangHarness` for SGLang. A profile that
+     names no engine takes the image's own engine. For any other engine a
+     missing harness file is an error, not a default.
 
 When a *profile* dict is supplied, the engine name from the profile is used
 to select among multiple harness classes in the same file (if any class names
@@ -93,6 +94,43 @@ def _prefer_local(classes: list[type[ModelHarness]], module_name: str) -> type[M
     return (local or classes)[0]
 
 
+def _image_engine() -> str:
+    """The engine this image starts (``AIMConfig.read_engine``); vLLM outside an image.
+
+    An engine that cannot be read is an error, as it is for serving: another
+    engine's harness would send requests the service ignores and could pass.
+    """
+    from aim_runtime.config import AIMConfig
+
+    try:
+        return AIMConfig.read_engine().value
+    except ValueError as exc:
+        raise RuntimeError(f"Cannot choose a harness: the image's engine cannot be read ({exc})") from exc
+
+
+def _builtin_harness(engine: str | None) -> ModelHarness:
+    """The harness shipped with aim-runtime for ``engine``, for an image without a harness file.
+
+    The engine is unknown when profile resolution failed; the image's own engine
+    then decides. An engine that no shipped harness drives means the image was
+    supposed to ship a harness and didn't, so this fails rather than let another
+    engine's checks probe endpoints the service doesn't have and report it as a
+    dead service.
+    """
+    from aim_runtime.harness.registry import builtin_harness_for
+
+    engine = engine or _image_engine()
+    harness_class = builtin_harness_for(engine)
+    if harness_class is None:
+        raise RuntimeError(
+            f"No harness at {HARNESS_PATH}, but the resolved profile uses engine '{engine}', "
+            f"which no harness shipped with aim-runtime can drive. This image is expected to ship "
+            f"image/src/harness.py — check that the asset's harness was copied into the image."
+        )
+    logger.info("No custom harness at %s — using %s", HARNESS_PATH, harness_class.__name__)
+    return harness_class()
+
+
 def discover_harness(profile: dict[str, Any] | None = None) -> ModelHarness:
     """Discover and instantiate the ModelHarness for this image.
 
@@ -108,39 +146,23 @@ def discover_harness(profile: dict[str, Any] | None = None) -> ModelHarness:
         Base classes are ignored when a candidate inherits from them, so a
         per-model harness may import its shared base from a sibling module.
         A base that declares its own engines is exempt and stays selectable.
-        Harnesses shipped by aim-runtime (e.g. :class:`VLLMHarness`) never
-        compete with a class from the harness file.
+        Harnesses shipped by aim-runtime (e.g. :class:`VLLMHarness`,
+        :class:`SglangHarness`) never compete with a class from the harness file.
 
     Returns:
-        An instance of the discovered :class:`ModelHarness` subclass, or a
-        :class:`VLLMHarness` when no custom harness file is present.
+        An instance of the discovered :class:`ModelHarness` subclass, or the
+        shipped harness for the engine when no custom harness file is present.
 
     Raises:
         RuntimeError: If a custom harness file exists but contains no
             ``ModelHarness`` subclass, if it exports several and none declares
-            the profile's engine, or if no harness file exists and the
-            profile's engine is one :class:`VLLMHarness` cannot drive.
+            the profile's engine, or if no harness file exists and no
+            harness shipped with aim-runtime drives the engine.
     """
     engine = (profile or {}).get("engine")
 
     if not has_custom_harness():
-        from aim_runtime.harness.vllm_harness import VLLMHarness
-
-        # An engine VLLMHarness can't drive means this image was supposed to
-        # ship a harness and didn't. Fail here rather than let the vLLM checks
-        # probe endpoints the service doesn't have and report it as a dead
-        # service. The engine is unknown when profile resolution failed, in
-        # which case falling back is still the best guess.
-        if engine and engine not in VLLMHarness.SUPPORTED_ENGINES:
-            raise RuntimeError(
-                f"No harness at {HARNESS_PATH}, but the resolved profile uses engine "
-                f"'{engine}', which VLLMHarness cannot drive. This image is expected "
-                f"to ship image/src/harness.py — check that the asset's harness was "
-                f"copied into the image."
-            )
-
-        logger.info("No custom harness at %s — using VLLMHarness", HARNESS_PATH)
-        return VLLMHarness()
+        return _builtin_harness(engine)
 
     logger.info("Loading custom harness from %s", HARNESS_PATH)
 
@@ -157,7 +179,7 @@ def discover_harness(profile: dict[str, Any] | None = None) -> ModelHarness:
     spec.loader.exec_module(module)
 
     # Harnesses shipped with aim-runtime are never candidates: an image that
-    # subclasses or merely imports VLLMHarness would otherwise offer it up too,
+    # subclasses or merely imports a shipped harness would otherwise offer it up too,
     # and since getmembers sorts alphabetically the import could outrank the
     # image's own harness.
     candidates: list[type[ModelHarness]] = [

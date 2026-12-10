@@ -228,6 +228,24 @@ class TestEngineSpecificBaseDescriptors:
         assert engines == {"bentoml", "vllm_omni"}
         assert all(d.directory.exists() for d in manager.built_in_general_engine)
 
+    def test_every_base_dir_with_engines_yaml_is_a_base_of_its_own(self, tmp_path: Path):
+        """A base dir serves the engine its config/engines.yaml declares, whatever the dir is called,
+        so two dirs may serve one engine; each keeps its own folder name for the docs."""
+        base = tmp_path / "instinct" / "base"
+        for folder in ("sglang-gfx942", "sglang-gfx950"):
+            (base / folder / "config").mkdir(parents=True)
+            (base / folder / "config" / "engines.yaml").write_text("sglang:\n  launch: sglang serve\n")
+        (base / "profiles" / "general").mkdir(parents=True)
+
+        manager = MetadataManager.for_path(tmp_path / "instinct")
+
+        assert [(d.directory.name, d.engine) for d in manager.built_in_general_engine] == [
+            ("sglang-gfx942", Engine.SGLANG),
+            ("sglang-gfx950", Engine.SGLANG),
+        ]
+        assert [d.base_folder_name for d in manager.built_in_general_engine] == ["sglang-gfx942", "sglang-gfx950"]
+        assert [d.base_folder_name for d in manager.built_in_general] == ["."]
+
     def test_built_in_is_custom_unaffected_by_ancestor_directory_named_custom(
         self, assets_instinct_path: Path, tmp_path: Path
     ):

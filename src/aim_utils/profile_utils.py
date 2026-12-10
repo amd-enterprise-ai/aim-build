@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, Union
 
 import click
+import yaml
 from pydantic import ValidationError
 
 from aim_common import AcceleratorFamily
@@ -23,8 +24,10 @@ from aim_common.object_model import (
     ProfileType,
     modality_errors,
 )
+from aim_runtime.engines import engine_class_for
 from aim_runtime.object_model import ProfileHandling
 from aim_runtime.profile_selector import AUTO_SELECTABLE_PRIORITY, PRECISION_PRIORITY, UNKNOWN_PRIORITY
+from aim_runtime.profile_validator import ProfileValidator
 from aim_utils.asset_utils import (
     PROFILES_DIRNAME,
     AssetDescriptor,
@@ -33,6 +36,7 @@ from aim_utils.asset_utils import (
     confirm_root_wide_mutation,
     yes_option,
 )
+from aim_utils.config_utils import BaseImageConfigFile, single_architecture_profile_errors
 from aim_utils.dict_utils import get_value, set_value
 from aim_utils.image_naming import get_image_name
 from aim_utils.version_utils import AIMVersionSuffixType
@@ -68,6 +72,15 @@ ACCELERATOR_PERFORMANCE = {
         "W7900": 1,
     },
     AcceleratorFamily.CPU: {"CPU": 1},
+    AcceleratorFamily.INSTINCT_GFX942: {
+        "MI300X": 1,
+        "MI325X": 2,
+    },
+    AcceleratorFamily.INSTINCT_GFX950: {
+        "MI350P": 1,
+        "MI350X": 2,
+        "MI355X": 3,
+    },
 }
 
 
@@ -383,6 +396,48 @@ class ModalityMismatch(Mismatch):
         return len(self.error_message) > 0
 
 
+@dataclass
+class ProfileContentMismatch(Mismatch):
+    """The profile fails the runtime schema or an engine capability check."""
+
+    profile_path: Path
+    error_message: str
+
+    def __str__(self):
+        return f"Invalid profile content: {self.error_message}"
+
+    @property
+    def has_mismatch(self) -> bool:
+        return True
+
+
+@dataclass
+class ImageArchitectureMismatch(Mismatch):
+    """Profiles target a GPU the image they ship in is not built for.
+
+    ``profile_path`` is that image's ``config.yaml``: the error covers all of its profiles.
+    """
+
+    profile_path: Path
+    error_message: str
+
+    def __str__(self):
+        return f"Image architecture mismatch: {self.error_message}"
+
+    @property
+    def has_mismatch(self) -> bool:
+        return True
+
+
+def _owning_config(profile_path: Path) -> Optional[Path]:
+    """The ``config.yaml`` of the asset whose ``profiles/`` folder holds ``profile_path``, if it has one."""
+    profiles_dir = next((p for p in profile_path.parents if p.name == PROFILES_DIRNAME), None)
+    if profiles_dir is None:
+        return None
+    config_path = profiles_dir.parent / "config.yaml"
+    return config_path if config_path.is_file() else None
+
+
 @cli.command("check-metadata")
 @assets_path_optional_option
 @click.option("--canonical_name", type=str, help="Filter by model canonical name (format: 'org/model')")
@@ -439,17 +494,33 @@ def _check_profile_metadata(assets_path: Optional[str], canonical_name: Optional
     manager = ProfileManager.for_optional_path(assets_path)
     profiles = manager.get_yamls(canonical_name=CanonicalName.from_string(canonical_name))
 
-    mismatches: List[MetadataMismatch | FileNameFormatMismatch | ModalityMismatch] = []
+    mismatches: List[
+        MetadataMismatch
+        | FileNameFormatMismatch
+        | ModalityMismatch
+        | ProfileContentMismatch
+        | ImageArchitectureMismatch
+    ] = []
     for profile_path in profiles:
         profile_data = read_yaml(profile_path)
         raw_metadata = profile_data.get("metadata", {})
 
+        is_general = ProfileHandling(path=str(profile_path), filename=profile_path.name, priority=1).is_general
         try:
-            metadata = ProfileMetadata.model_validate(raw_metadata, context={"source": str(profile_path)})
-        except (ValidationError, ValueError) as e:
-            logger.error(f"{profile_path}: Failed to parse metadata: {e}")
-            mismatches.append(MetadataMismatch(profile_path, "metadata", profile_path.stem, str(e)))
-            continue
+            metadata = (
+                ProfileValidator()
+                .validate(profile_data, is_general_profile=is_general, source=str(profile_path))
+                .metadata
+            )
+        except (ValidationError, ValueError) as content_error:
+            logger.error(f"{profile_path}: {content_error}")
+            mismatches.append(ProfileContentMismatch(profile_path, str(content_error)))
+            try:
+                metadata = ProfileMetadata.model_validate(raw_metadata, context={"source": str(profile_path)})
+            except (ValidationError, ValueError) as e:
+                logger.error(f"{profile_path}: Failed to parse metadata: {e}")
+                mismatches.append(MetadataMismatch(profile_path, "metadata", profile_path.stem, str(e)))
+                continue
 
         expected_stem = profile_path.stem
         mismatches.extend(_get_metadata_profile_id_mismatches(profile_path, metadata, expected_stem))
@@ -459,9 +530,26 @@ def _check_profile_metadata(assets_path: Optional[str], canonical_name: Optional
             logger.error(f"{profile_path}: {error}")
             mismatches.append(ModalityMismatch(profile_path, error))
 
+        try:
+            engine_class_for(metadata.engine).validate_env_vars(
+                profile_data.get("env_vars") or {}, source=str(profile_path)
+            )
+        except ValueError as env_error:
+            logger.error(f"{profile_path}: {env_error}")
+            mismatches.append(ProfileContentMismatch(profile_path, str(env_error)))
+
         if metadata.type == "general" and "general" not in profile_path.parts:
             logger.error(f"{profile_path}: General profile not in a 'general' directory")
             mismatches.append(MetadataMismatch(profile_path, "type", "general directory", str(profile_path.parent)))
+
+    for config_path in sorted({config for config in map(_owning_config, profiles) if config is not None}):
+        try:
+            base_image = BaseImageConfigFile.from_yaml_file(config_path).base_image
+        except (ValidationError, yaml.YAMLError):  # an invalid config.yaml is reported by the config validate hook
+            continue
+        for error in single_architecture_profile_errors(config_path, base_image):
+            logger.error(error)
+            mismatches.append(ImageArchitectureMismatch(config_path, error))
 
     if len(mismatches) > 0:
         logger.error(f"❌ Found {len(mismatches)} errors out of {len(profiles)} profiles")

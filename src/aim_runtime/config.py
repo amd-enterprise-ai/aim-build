@@ -18,9 +18,14 @@ from typing import Any, Dict, Optional, Type, Union
 from aim_common import EnumerationType
 from aim_common.compat import StrEnum
 
+from .engine_config import EngineSelectionError, sole_engine
 from .object_model import AcceleratorFamily, AcceleratorModel, AcceleratorType, Engine, Metric, Precision
 
 logger = logging.getLogger(__name__)
+
+#: Engines aim-runtime can start. ``job`` is profile metadata only: job containers
+#: run their own entrypoint and ship no aim-runtime.
+SERVING_ENGINES: tuple[Engine, ...] = tuple(engine for engine in Engine if engine is not Engine.JOB)
 
 # Default paths for AIM runtime
 DEFAULT_PROFILE_BASE_PATH = "/workspace/aim-runtime/profiles"
@@ -121,6 +126,37 @@ class AIMConfig:
         except ValueError:
             logger.warning(f"{name} must be one of {[e.value for e in enum]}. Was {value}. Defaulting to {default}.")
             return enum(default.lower())
+
+    @classmethod
+    def read_engine(cls) -> Engine:
+        """``AIM_ENGINE`` when set, else the one engine the image's engines.yaml defines.
+
+        Never falls back silently: an unknown ``AIM_ENGINE``, or an engines.yaml
+        that does not define exactly one engine, is an error. Only outside an AIM
+        image, where there is no engines.yaml, the default is vLLM.
+        """
+        value = os.environ.get("AIM_ENGINE")
+        if value:
+            if value.lower() not in [e.value for e in SERVING_ENGINES]:
+                raise EngineSelectionError(
+                    f"AIM_ENGINE must be one of {[e.value for e in SERVING_ENGINES]}; got {value!r}"
+                )
+            engine = Engine(value.lower())
+            source = "set by AIM_ENGINE or --engine"
+        else:
+            engines_file = f"{DEFAULT_CONFIG_PATH}/engines.yaml"
+            image_engine = sole_engine(DEFAULT_CONFIG_PATH)
+            if image_engine is None:
+                engine, source = Engine.VLLM, f"default: no {engines_file}"
+            elif image_engine not in SERVING_ENGINES:
+                raise EngineSelectionError(
+                    f"{engines_file} defines {image_engine.value}, which is not a serving engine; "
+                    f"set AIM_ENGINE or --engine to one of {[e.value for e in SERVING_ENGINES]}"
+                )
+            else:
+                engine, source = image_engine, f"from {engines_file}"
+        logger.info(f"Engine: {engine.value} ({source})")
+        return engine
 
     @classmethod
     def _read_accelerator_model(cls) -> Optional[AcceleratorModel]:
@@ -334,7 +370,7 @@ class AIMConfig:
             accelerator_family=accelerator_family,
             accelerator_count=cls._read_accelerator_count(),
             accelerator_model=cls._read_accelerator_model(),
-            engine=cls._read_enum("AIM_ENGINE", "vllm", Engine),
+            engine=cls.read_engine(),
             metric=cls._read_enum("AIM_METRIC", "latency", Metric),
             profile_id=os.environ.get("AIM_PROFILE_ID"),
             profile_base_path=DEFAULT_PROFILE_BASE_PATH,

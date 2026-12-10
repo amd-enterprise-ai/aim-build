@@ -12,7 +12,7 @@ import importlib.util
 import pathlib
 import re
 
-import yaml
+from aim_common import yaml_io
 
 _ASSET = pathlib.Path(__file__).parents[3]
 _SRC = _ASSET / "image" / "src"
@@ -34,8 +34,8 @@ def test_harness_profile_and_metadata_agree():
     harness = (_SRC / "harness.py").read_text()
     assert re.search(r'MODEL_ID: ClassVar\[str\] = "' + re.escape(EXPECTED) + '"', harness)
     for prof in (_ASSET / "profiles").glob("*.yaml"):
-        assert yaml.safe_load(prof.read_text())["model_id"] == EXPECTED
-    meta = yaml.safe_load((_ASSET / "metadata.yaml").read_text())
+        assert yaml_io.safe_load(prof.read_text())["model_id"] == EXPECTED
+    meta = yaml_io.safe_load((_ASSET / "metadata.yaml").read_text())
     assert meta["com"]["amd"]["aim"]["model"]["canonicalName"] == EXPECTED
 
 

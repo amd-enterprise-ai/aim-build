@@ -20,8 +20,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
+from aim_common import yaml_io
 from aim_common.engine_args import (
     ENGINE_ARG_TOKENIZER_MODE,
     ENGINE_ARG_TRUST_REMOTE_CODE,
@@ -42,7 +42,7 @@ FLAG = ENGINE_ARG_TRUST_REMOTE_CODE
 
 def _write_profile(tmp_path: Path, engine_args) -> Path:
     profile_path = tmp_path / "profile.yaml"
-    profile_path.write_text(yaml.safe_dump({"engine_args": engine_args}), encoding="utf-8")
+    profile_path.write_text(yaml_io.safe_dump({"engine_args": engine_args}), encoding="utf-8")
     return profile_path
 
 
@@ -303,7 +303,7 @@ class TestProfileEngineArgs:
 
     def test_a_profile_without_engine_args(self, tmp_path):
         profile_path = tmp_path / "profile.yaml"
-        profile_path.write_text(yaml.safe_dump({"metadata": {"engine": "vllm"}}), encoding="utf-8")
+        profile_path.write_text(yaml_io.safe_dump({"metadata": {"engine": "vllm"}}), encoding="utf-8")
 
         assert profile_engine_args(profile_path) is None
 

@@ -12,7 +12,10 @@ from typing import Any, ClassVar, FrozenSet, Mapping, Optional
 import click
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field, field_validator, model_validator
 
-from aim_common.object_model import AcceleratorFamily
+from aim_common import AcceleratorModel
+from aim_common.object_model import AcceleratorFamily, parent_accelerator_family
+from aim_runtime.engines.capabilities import image_tag_errors, image_tag_gfx_arch
+from aim_runtime.gpu_detector import get_gfx_arch
 from aim_utils.image_naming import (
     LEGACY_VLLM_BASE_TARGET_ID,
     ImageName,
@@ -27,7 +30,7 @@ from aim_utils.specialized_utils import (
     resolve_base_assets_dir,
 )
 
-from .asset_utils import AssetDescriptor, Initializer, assets_path_option, resolve_model_assets_dir
+from .asset_utils import PROFILES_DIRNAME, AssetDescriptor, Initializer, assets_path_option, resolve_model_assets_dir
 from .dict_utils import get_value
 from .file_utils import TomlFileReader
 from .version_utils import validate_version_tag
@@ -41,18 +44,19 @@ logger = logging.getLogger(__name__)
 # process CWD — the validator must give the same result from any directory.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# TEMPORARY: base targets EXCLUDED from the generic vLLM model-service smoke test.
-# Most lack vLLM entirely; vllm-omni is vLLM-family but serves generative media, so it
-# still can't run the harness's hardcoded Llama text smoke test. Excluded bases also
-# skip AITER and are validated by their own model pipeline instead. Keyed by base target
-# id (the base dir name). This is the single source of truth for the exclusion signal:
-# it drives model_service_validation_supported here (which CiBaseImageConfig.run_validation
-# mirrors) and aiter_supported in ci/discover_base_build_targets.py.
+# TEMPORARY: base targets EXCLUDED from the generic Llama text smoke test
+# (model_service_validation_supported). Most lack vLLM entirely; vllm-omni is
+# vLLM-family but serves generative media, so it still can't run the harness's
+# hardcoded Llama text smoke test. Excluded bases are not the vLLM upstream the
+# prebuilt AITER kernels target, so they also skip that prebuild; a base that runs
+# the smoke test opts out of it with ``prebuilt_aiter_kernels: false`` instead.
+# Keyed by base target id (the base dir name). The SGLang bases are absent on
+# purpose: they serve the Llama smoke test with their own SGLang general profiles.
 #
-# REGISTER HERE: every new base that can't run the generic vLLM smoke test must add its
-# target_id to this set. Otherwise it defaults to "vLLM" and will silently run the
-# generic vLLM smoke test (and fail). Remove this set once an engine-agnostic,
-# harness-based base smoke test exists — see docs/plans/engine-agnostic-base-validation.md.
+# REGISTER HERE: every new base that can't run the generic smoke test must add its
+# target_id to this set. Otherwise it will silently run the generic smoke test
+# (and fail). Remove this set once an engine-agnostic, harness-based base smoke
+# test exists.
 NON_VLLM_BASE_TARGET_IDS: frozenset[str] = frozenset(
     {
         "bentoml",
@@ -95,6 +99,45 @@ class EvaluationDepsMixin(BaseModel):
             "evaluation virtualenv, which is what makes `aim-runtime evaluate` runnable in-image"
         ),
     )
+
+
+class BenchmarkClientMixin(BaseModel):
+    """Declares whether a base target installs vLLM's benchmark client in its own virtualenv.
+
+    ``aim-runtime benchmark`` measures every LLM engine with ``vllm bench serve``.
+    vLLM images already have it. A base whose serving environment has no vLLM
+    (SGLang) sets ``install_benchmark_client: true``, and the build installs a
+    CPU-only vLLM beside the serving environment (``INSTALL_BENCHMARK_CLIENT``).
+    """
+
+    install_benchmark_client: bool = Field(
+        default=False,
+        description=(
+            "Whether the build installs a CPU-only vLLM into the image's benchmark-client virtualenv, "
+            "which is what `aim-runtime benchmark` runs `vllm bench serve` from"
+        ),
+    )
+
+
+class AiterPrebuildMixin(BaseModel):
+    """Declares whether CI prebuilds the vLLM AITER kernel bundle for a base target.
+
+    The bundle is built for the vLLM upstream. A base whose engine compiles AITER
+    kernels on first use (SGLang) sets ``prebuilt_aiter_kernels: false`` in its
+    ``config.yaml``. CI combines the flag with the target kind into
+    ``CiBaseImageTarget.aiter_supported``.
+    """
+
+    prebuilt_aiter_kernels: bool = Field(
+        default=True,
+        description="Whether CI prebuilds the vLLM AITER JIT kernel bundle and copies it into the base image",
+    )
+
+
+#: Keys that belong at the top level of a base ``config.yaml``, beside ``base_image:``.
+_TOP_LEVEL_ONLY_KEYS = tuple(
+    field for mixin in (BenchmarkClientMixin, EvaluationDepsMixin, AiterPrebuildMixin) for field in mixin.model_fields
+)
 
 
 class BaseImageConfig(BaseModel):
@@ -205,7 +248,7 @@ class DocsConfig(BaseModel):
     )
 
 
-class BaseImageConfigFile(EvaluationDepsMixin):
+class BaseImageConfigFile(AiterPrebuildMixin, EvaluationDepsMixin, BenchmarkClientMixin):
     """Top-level YAML schema for a leaf ``config.yaml``.
 
     Applies to both base and model leaves. ``base_image`` is required, and
@@ -246,20 +289,22 @@ class BaseImageConfigFile(EvaluationDepsMixin):
 
     @model_validator(mode="before")
     @classmethod
-    def _warn_about_a_nested_evaluation_opt_in(cls, data: Any) -> Any:
-        """Name the correct place when the opt-in sits under ``base_image``.
+    def _warn_about_nested_top_level_keys(cls, data: Any) -> Any:
+        """Name the correct place when a top-level build option sits under ``base_image``.
 
-        ``BaseImageConfig`` ignores a key it does not declare, so the nested flag
-        installs nothing and says nothing. The image then serves normally and
-        fails only the evaluation check, which is a long way from the typo.
+        ``BaseImageConfig`` ignores a key it does not declare, so a nested option
+        changes nothing and says nothing. For ``install_evaluation_deps`` the image
+        then serves normally and fails only the evaluation check, which is a long
+        way from the typo.
         """
-        if isinstance(data, Mapping):
-            base_image = data.get("base_image")
-            if isinstance(base_image, Mapping) and "install_evaluation_deps" in base_image:
-                logger.warning(
-                    "'install_evaluation_deps' under 'base_image:' has no effect. "
-                    "Move it to the top level of the base config, beside 'base_image:'."
-                )
+        base_image = data.get("base_image") if isinstance(data, Mapping) else None
+        if isinstance(base_image, Mapping):
+            for key in _TOP_LEVEL_ONLY_KEYS:
+                if key in base_image:
+                    logger.warning(
+                        f"'{key}' under 'base_image:' has no effect. "
+                        "Move it to the top level of the base config, beside 'base_image:'."
+                    )
         return data
 
     @classmethod
@@ -269,14 +314,14 @@ class BaseImageConfigFile(EvaluationDepsMixin):
         return cls.model_validate(config_dict)
 
 
-class BaseImageTargetConfig(EvaluationDepsMixin, BaseImageConfig):
+class BaseImageTargetConfig(AiterPrebuildMixin, EvaluationDepsMixin, BenchmarkClientMixin, BaseImageConfig):
     """Base image config extended with a target identifier."""
 
     target_id: str = Field(..., description="Target identifier (e.g. legacy_vllm, bentoml)")
     dockerfile: Optional[str] = Field(default=None, description="Declared Dockerfile, if the leaf has its own")
 
 
-class CiBaseImageTarget(EvaluationDepsMixin):
+class CiBaseImageTarget(EvaluationDepsMixin, BenchmarkClientMixin):
     """CI build metadata for one normalized base image target."""
 
     target_id: str = Field(..., description="Target identifier (e.g. legacy_vllm, bentoml)")
@@ -289,10 +334,17 @@ class CiBaseImageTarget(EvaluationDepsMixin):
         description="Path to Dockerfile (e.g., docker/Dockerfile.aim-instinct-base, docker/Dockerfile.aim-radeon-base)",
     )
     model_service_validation_supported: bool = Field(
-        default=True, description="Whether the target supports the generic vLLM model-service smoke test"
+        default=True, description="Whether the target runs the generic Llama text model-service smoke test"
     )
     integration_validation_supported: bool = Field(
         default=True, description="Whether the target supports hardware integration validation"
+    )
+    aiter_supported: bool = Field(
+        default=True, description="Whether CI prebuilds the vLLM AITER kernel bundle for this target"
+    )
+    gfx_archs: list[str] = Field(
+        default_factory=list,
+        description="GPU architectures the upstream image is built for; empty when it serves the whole family",
     )
     # Empty for standard targets (a pull-able vendor upstream). For specialized
     # targets CI builds Layer 1 from the image/ dir and uses it as the upstream.
@@ -319,9 +371,16 @@ class CiBaseImageTarget(EvaluationDepsMixin):
         return self.image_name.has_alias
 
 
-def _normalize_target_dict(raw_target: dict[str, Any], target_id: str) -> BaseImageTargetConfig:
-    """Validate and normalize one target entry into a BaseImageTargetConfig."""
-    return BaseImageTargetConfig(target_id=target_id, **raw_target)
+def _target_config(parsed_config: BaseImageConfigFile, target_id: str) -> BaseImageTargetConfig:
+    """Normalize a parsed base config file into the target config CI builds from."""
+    return BaseImageTargetConfig(
+        target_id=target_id,
+        install_benchmark_client=parsed_config.install_benchmark_client,
+        install_evaluation_deps=parsed_config.install_evaluation_deps,
+        prebuilt_aiter_kernels=parsed_config.prebuilt_aiter_kernels,
+        dockerfile=parsed_config.dockerfile,
+        **parsed_config.base_image.model_dump(),
+    )
 
 
 def normalize_base_image_targets(
@@ -346,26 +405,12 @@ def normalize_base_image_targets(
 
     else:
         parsed_config = BaseImageConfigFile.model_validate(config_dict)
-        return {
-            LEGACY_VLLM_BASE_TARGET_ID: _normalize_target_dict(
-                {
-                    **parsed_config.base_image.model_dump(),
-                    "install_evaluation_deps": parsed_config.install_evaluation_deps,
-                },
-                LEGACY_VLLM_BASE_TARGET_ID,
-            )
-        }
+        return {LEGACY_VLLM_BASE_TARGET_ID: _target_config(parsed_config, LEGACY_VLLM_BASE_TARGET_ID)}
 
 
 def _load_base_target_config(config_path: Path, target_id: str) -> BaseImageTargetConfig:
     """Load one target config file and return normalized target config."""
-    parsed_config = BaseImageConfigFile.from_yaml_file(config_path)
-    return BaseImageTargetConfig(
-        target_id=target_id,
-        install_evaluation_deps=parsed_config.install_evaluation_deps,
-        dockerfile=parsed_config.dockerfile,
-        **parsed_config.base_image.model_dump(),
-    )
+    return _target_config(BaseImageConfigFile.from_yaml_file(config_path), target_id)
 
 
 def resolve_base_image_targets(accelerator_family: str) -> list[BaseImageTargetConfig]:
@@ -374,6 +419,9 @@ def resolve_base_image_targets(accelerator_family: str) -> list[BaseImageTargetC
     base_dir = Path("assets") / acc_lower / "base"
 
     targets: list[BaseImageTargetConfig] = []
+    if not base_dir.parent.is_dir():
+        # A family that has no assets yet has no base to build.
+        return targets
 
     legacy_config_path = base_dir / "config.yaml"
     if legacy_config_path.exists():
@@ -399,8 +447,12 @@ def resolve_base_image_targets(accelerator_family: str) -> list[BaseImageTargetC
 
 
 def shared_base_dockerfile(accelerator_family: str) -> str:
-    """Return the shared base Dockerfile every base leaf without its own ``dockerfile:`` uses."""
-    return f"docker/Dockerfile.aim-{accelerator_family.lower()}-base"
+    """Return the shared base Dockerfile every base leaf without its own ``dockerfile:`` uses.
+
+    A family that builds with another family's Dockerfile (``instinct-gfx942``) gets that one.
+    """
+    family = parent_accelerator_family(AcceleratorFamily(accelerator_family.lower()))
+    return f"docker/Dockerfile.aim-{family.value}-base"
 
 
 AITER_KERNELS_COPY_RE = re.compile(r"^\s*COPY\s+(?:--\S+\s+)*docker/aiter-jit-prebuilt/kernels/?\s", re.MULTILINE)
@@ -438,20 +490,26 @@ def resolve_ci_base_image_targets(accelerator_family: str) -> list[CiBaseImageTa
         # A missing declared Dockerfile is reported by resolve-build-config for this target
         # only, so one broken leaf cannot stop the discovery of every other base.
         target_dockerfile = target.dockerfile or dockerfile
-        # The generic vLLM smoke test assumes the shared, vLLM-shaped base Dockerfile.
-        model_service_validation_supported = (
-            target_dockerfile == dockerfile
-            and target.target_id not in NON_VLLM_BASE_TARGET_IDS
-            and integration_validation_supported
-        )
+        # The generic smoke test assumes the shared base Dockerfile; the AITER bundle needs a
+        # Dockerfile that installs it (the shared one, or a leaf's own that copies it in).
+        shared_dockerfile = target_dockerfile == dockerfile
+        excluded = target.target_id in NON_VLLM_BASE_TARGET_IDS
+        gfx_arch = image_tag_gfx_arch(target.base_tag)
         ci_targets.append(
             CiBaseImageTarget(
                 target_id=target.target_id,
                 image_name=image_name,
                 dockerfile=target_dockerfile,
-                model_service_validation_supported=model_service_validation_supported,
+                model_service_validation_supported=shared_dockerfile
+                and integration_validation_supported
+                and not excluded,
                 integration_validation_supported=integration_validation_supported,
+                aiter_supported=dockerfile_installs_aiter_kernels(target_dockerfile, acc_lower)
+                and target.prebuilt_aiter_kernels
+                and not excluded,
+                gfx_archs=[gfx_arch] if gfx_arch else [],
                 upstream_image_ref=target.image_ref,
+                install_benchmark_client=target.install_benchmark_client,
                 install_evaluation_deps=target.install_evaluation_deps,
             )
         )
@@ -470,16 +528,16 @@ def resolve_ci_base_image_targets(accelerator_family: str) -> list[CiBaseImageTa
                 "a base/ target already uses this id."
             )
             continue
-        specialized_model_service_validation_supported = (
-            integration_validation_supported and specialized.target_id not in NON_VLLM_BASE_TARGET_IDS
-        )
+        excluded = specialized.target_id in NON_VLLM_BASE_TARGET_IDS
         ci_targets.append(
             CiBaseImageTarget(
                 target_id=specialized.target_id,
                 image_name=specialized.base_image_name,
                 dockerfile=dockerfile,
-                model_service_validation_supported=specialized_model_service_validation_supported,
+                model_service_validation_supported=integration_validation_supported and not excluded,
                 integration_validation_supported=integration_validation_supported,
+                # A Layer 1 parent brings its own upstream, not the vLLM one the bundle targets.
+                aiter_supported=False,
                 upstream_image_ref="",
                 layer1_repository=specialized.layer1_repository,
                 layer1_context_path=specialized.context_path,
@@ -530,7 +588,7 @@ def resolve_ci_engine_config(accelerator_family: str, engine_id: str) -> CiEngin
     )
 
 
-class CiBaseImageConfig(EvaluationDepsMixin):
+class CiBaseImageConfig(EvaluationDepsMixin, BenchmarkClientMixin):
     """Complete build configuration for CI pipelines.
 
     Combines the base image config from YAML with CI-specific build metadata.
@@ -780,6 +838,7 @@ def resolve_build_config(accelerator_family: str, base_target_id: Optional[str] 
         layer1_repository=ci_target.layer1_repository,
         layer1_context_path=ci_target.layer1_context_path,
         layer1_dockerfile=ci_target.layer1_dockerfile,
+        install_benchmark_client=ci_target.install_benchmark_client,
         install_evaluation_deps=ci_target.install_evaluation_deps,
     )
 
@@ -818,6 +877,18 @@ def resolve_engine_build_config(accelerator_family: str, engine_id: str) -> None
             f.write(f"config={config_json}\n")
     else:
         print(config_json)
+
+
+@cli.command(name="parent-family")
+@click.option(
+    "--accelerator-family",
+    type=click.Choice([af.value for af in AcceleratorFamily]),
+    required=True,
+    help="Accelerator family (e.g., instinct, instinct-gfx950)",
+)
+def parent_family_cmd(accelerator_family: str) -> None:
+    """Print the family whose Dockerfile, dependency lock and base metadata ``accelerator_family`` uses."""
+    print(parent_accelerator_family(AcceleratorFamily(accelerator_family)).value)
 
 
 @cli.command(name="resolve-base-assets-dir")
@@ -950,6 +1021,71 @@ def _check_unreferenced_local_templates(config_path: Path, templates: TemplatesC
     return errors
 
 
+def _check_profiles_match_image_tag(config_path: Path, base_tag: str) -> list[str]:
+    """Report general profiles beside ``config_path`` whose GPU the base image tag is not built for.
+
+    Only tags that name one architecture are checked (the SGLang ``-mi30x`` and ``-mi35x`` tags).
+    """
+    profiles = sorted((config_path.parent / PROFILES_DIRNAME / "general").glob("*.yaml"))
+    return _profiles_match_image_tag(str(config_path), profiles, base_tag)
+
+
+def _profiles_match_image_tag(source: str, profiles: list[Path], base_tag: str) -> list[str]:
+    """Report ``profiles`` whose GPU an image built on ``base_tag`` cannot serve."""
+    built_for = image_tag_gfx_arch(base_tag)
+    if built_for is None:
+        return []
+    archs: set[str] = set()
+    unknown: list[str] = []
+    for profile in profiles:
+        raw = str((read_yaml(profile) or {}).get("metadata", {}).get("accelerator_model", ""))
+        model = AcceleratorModel.from_string_with_default(raw)
+        arch = get_gfx_arch(model.value) if model is not None else None
+        if arch is None:
+            unknown.append(
+                f"image tag {base_tag!r} is built for {built_for} only, "
+                f"but {profile.name} targets {raw!r}, which has no known GPU architecture"
+            )
+        else:
+            archs.add(arch)
+    return [f"{source}: {error}" for error in image_tag_errors(base_tag, archs) + unknown]
+
+
+def single_architecture_profile_errors(config_path: Path, base_image: BaseImageConfig) -> list[str]:
+    """Report profiles of the image built from ``config_path`` for a GPU that image is not built for.
+
+    A base on an upstream tag that names one architecture (``-mi30x``, ``-mi35x``) ships its
+    general profiles, and a model built on such a base ships its own profiles. Every profile
+    either image ships must name a GPU of that architecture.
+    """
+    if image_tag_gfx_arch(base_image.base_tag) is not None:
+        return _check_profiles_match_image_tag(config_path, base_image.base_tag)
+    upstream_tag = _single_architecture_upstream_tag(config_path, base_image.base_repository)
+    if upstream_tag is None:
+        return []
+    profiles = sorted((config_path.parent / PROFILES_DIRNAME).rglob("*.yaml"))
+    return _profiles_match_image_tag(f"{config_path} (base image {base_image.base_repository})", profiles, upstream_tag)
+
+
+def _single_architecture_upstream_tag(config_path: Path, base_repository: str) -> Optional[str]:
+    """The upstream tag of the AIM base image ``base_repository``, when that tag names one architecture."""
+    try:
+        image_name = parse_image_name(base_repository)
+    except ValueError:
+        return None
+    if not image_name.is_base:
+        return None
+    family_dir = next((p for p in config_path.resolve().parents if p.name == image_name.accelerator), None)
+    if family_dir is None:
+        return None
+    base_dir = resolve_base_assets_dir(image_name.accelerator, image_name.base_target_id, family_dir.parent.as_posix())
+    base_config = Path(base_dir) / "config.yaml"
+    if not base_config.is_file():
+        return None
+    upstream_tag = BaseImageConfigFile.from_yaml_file(base_config).base_image.base_tag
+    return upstream_tag if image_tag_gfx_arch(upstream_tag) is not None else None
+
+
 @cli.command(name="validate")
 @click.argument("files", nargs=-1, type=click.Path(exists=True))
 @click.option(
@@ -997,6 +1133,7 @@ def validate_configs(files, assets_path: Optional[str] = None) -> None:
             continue
 
         errors.extend(_check_unreferenced_local_templates(config_path, parsed.templates))
+        errors.extend(single_architecture_profile_errors(config_path, parsed.base_image))
 
     if errors:
         for err in errors:

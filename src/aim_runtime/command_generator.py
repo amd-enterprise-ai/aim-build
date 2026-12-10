@@ -175,12 +175,16 @@ class CommandGenerator:
         """Return the env vars to set on the engine process.
 
         Profile env vars plus any adapter env (e.g. the vLLM dynamic resolver
-        triplet) when the profile declares adapter support. Shared by serve and
-        dry-run so both surfaces show identical env.
+        triplet) when the profile declares adapter support, plus the engine's
+        defaults for variables neither of them nor the container sets. Shared
+        by serve and dry-run so both surfaces show identical env.
         """
         env_vars: Dict[str, str] = dict(profile.env_vars or {})
         _, adapter_env = self._adapter_runtime(profile)
         env_vars.update(adapter_env)
+        for name, value in self.engine.env_defaults(profile).items():
+            if name not in env_vars and name not in os.environ:
+                env_vars[name] = value
         return env_vars
 
     def _adapter_runtime(self, profile: Profile) -> tuple[Dict[str, Any], Dict[str, str]]:

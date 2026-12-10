@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
-from aim_common import AcceleratorModel
+from aim_common import AcceleratorModel, Engine
 from aim_runtime.config import AIMConfig
+from aim_runtime.engine_config import EngineSelectionError
 
 
 class TestAcceleratorModelConfig:
@@ -508,3 +509,82 @@ class TestAcceleratorCountConfig:
         with patch.dict(os.environ, env_vars, clear=False):
             config = AIMConfig.from_environment()
             assert config.accelerator_count == 4
+
+
+class TestEngineDefault:
+    """AIM_ENGINE when set; otherwise the image's only engine, so a vLLM-Omni image starts vLLM-Omni."""
+
+    @pytest.fixture
+    def image_config(self, tmp_path, monkeypatch):
+        import aim_runtime.config as runtime_config
+
+        monkeypatch.setattr(runtime_config, "DEFAULT_CONFIG_PATH", str(tmp_path))
+        monkeypatch.setenv("AIM_MODEL_ID", "org/model")
+        monkeypatch.delenv("AIM_ID", raising=False)
+        monkeypatch.delenv("AIM_ENGINE", raising=False)
+        return tmp_path
+
+    def test_unset_takes_the_image_engine(self, image_config):
+        (image_config / "engines.yaml").write_text("vllm_omni:\n  launch: vllm serve --omni\n")
+        assert AIMConfig.from_environment().engine == Engine.VLLM_OMNI
+
+    def test_explicit_engine_wins(self, image_config, monkeypatch):
+        (image_config / "engines.yaml").write_text("vllm_omni:\n  launch: vllm serve --omni\n")
+        monkeypatch.setenv("AIM_ENGINE", "vllm")
+        assert AIMConfig.from_environment().engine == Engine.VLLM
+
+    def test_vllm_image_keeps_vllm(self, image_config):
+        (image_config / "engines.yaml").write_text("vllm:\n  launch: vllm serve\n")
+        assert AIMConfig.from_environment().engine == Engine.VLLM
+
+    def test_no_engines_file_keeps_vllm(self, image_config):
+        assert AIMConfig.from_environment().engine == Engine.VLLM
+
+    def test_unknown_aim_engine_is_an_error_not_vllm(self, image_config, monkeypatch):
+        (image_config / "engines.yaml").write_text("vllm_omni:\n  launch: vllm serve --omni\n")
+        monkeypatch.setenv("AIM_ENGINE", "vllm-omni")
+        with pytest.raises(ValueError, match="AIM_ENGINE must be one of .*got 'vllm-omni'"):
+            AIMConfig.from_environment()
+
+    def test_the_job_engine_is_not_an_aim_engine_choice(self, image_config, monkeypatch):
+        """Job containers run their own entrypoint, so aim-runtime starts only serving engines."""
+        (image_config / "engines.yaml").write_text("vllm_omni:\n  launch: vllm serve --omni\n")
+        monkeypatch.setenv("AIM_ENGINE", "job")
+        with pytest.raises(
+            ValueError, match=r"AIM_ENGINE must be one of \['bentoml', 'sglang', 'vllm', 'vllm_omni'\]; got 'job'"
+        ):
+            AIMConfig.from_environment()
+
+    def test_an_image_whose_only_engine_is_job_is_an_error(self, image_config):
+        """The image's engine must be a serving engine too, as AIM_ENGINE and --engine must be."""
+        (image_config / "engines.yaml").write_text("job:\n  launch: run-job\n")
+        with pytest.raises(EngineSelectionError, match="job, which is not a serving engine"):
+            AIMConfig.from_environment()
+
+    def test_an_image_with_several_engines_needs_an_explicit_engine(self, image_config, monkeypatch):
+        (image_config / "engines.yaml").write_text(
+            "vllm:\n  launch: vllm serve\nvllm_omni:\n  launch: vllm serve --omni\n"
+        )
+        with pytest.raises(ValueError, match="set AIM_ENGINE or --engine"):
+            AIMConfig.from_environment()
+        monkeypatch.setenv("AIM_ENGINE", "vllm_omni")
+        assert AIMConfig.from_environment().engine == Engine.VLLM_OMNI
+
+    @pytest.mark.parametrize(
+        ("engines_yaml", "aim_engine", "expected"),
+        [
+            ("vllm_omni:\n  launch: vllm serve --omni\n", None, "Engine: vllm_omni (from {path}/engines.yaml)"),
+            ("vllm_omni:\n  launch: vllm serve --omni\n", "vllm", "Engine: vllm (set by AIM_ENGINE or --engine)"),
+            (None, None, "Engine: vllm (default: no {path}/engines.yaml)"),
+        ],
+    )
+    def test_the_log_names_where_the_engine_came_from(
+        self, image_config, monkeypatch, caplog, engines_yaml, aim_engine, expected
+    ):
+        if engines_yaml:
+            (image_config / "engines.yaml").write_text(engines_yaml)
+        if aim_engine:
+            monkeypatch.setenv("AIM_ENGINE", aim_engine)
+        with caplog.at_level("INFO", logger="aim_runtime.config"):
+            AIMConfig.from_environment()
+        assert expected.format(path=image_config) in caplog.text

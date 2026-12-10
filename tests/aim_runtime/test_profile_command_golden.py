@@ -31,6 +31,7 @@ import sys
 import warnings
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -114,7 +115,7 @@ def _lacks_engine(config_dir: Path, engine: Engine) -> bool:
     return engine.value not in engines
 
 
-def _render(profile_path: Path, tmp_path: Path) -> dict[str, Any]:
+def _render(profile_path: Path, tmp_path: Path, config_dir: Path | None = None) -> dict[str, Any]:
     profile = ProfileRegistry._load_and_validate_profile(str(profile_path), ProfileValidator(), priority=1)
     engine = profile.metadata.engine
     config = AIMConfig(
@@ -124,7 +125,7 @@ def _render(profile_path: Path, tmp_path: Path) -> dict[str, Any]:
         cache_path=str(tmp_path / "cache"),
         adapter_source=str(tmp_path / "adapters"),
     )
-    config_dir = _engine_config_dir(profile_path)
+    config_dir = config_dir or _engine_config_dir(profile_path)
     try:
         engine_config = load_engine_config(engine, str(config_dir))
     except ValueError as error:
@@ -164,8 +165,13 @@ def _write_snapshot(rendered: dict[str, dict[str, Any]]) -> None:
 
 def _rendered_profiles(tmp_path: Path) -> dict[str, dict[str, Any]]:
     rendered: dict[str, dict[str, Any]] = {}
+    # Profiles of one asset dir share an image, so resolve its engine config dir once.
+    config_dirs: dict[Path, Path] = {}
     for path in _profile_paths():
-        rendered[_key(path)] = {"profile_sha256": _sha256(path), **_render(path, tmp_path)}
+        asset_dir = _asset_dir(path)
+        if asset_dir not in config_dirs:
+            config_dirs[asset_dir] = _engine_config_dir(path)
+        rendered[_key(path)] = {"profile_sha256": _sha256(path), **_render(path, tmp_path, config_dirs[asset_dir])}
     return rendered
 
 
@@ -296,6 +302,13 @@ def test_a_broken_entry_of_the_profiles_engine_fails_instead_of_being_pinned(
 
     with pytest.raises(ValidationError):
         _render(profile, tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def _sixteen_cpu_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("aim_runtime.engines.sglang.CpuDetector", lambda: Mock(available_cores=16))
+    monkeypatch.delenv("MAX_JOBS", raising=False)
+    monkeypatch.delenv("GPU_ARCHS", raising=False)
 
 
 @pytest.mark.filterwarnings("default::UserWarning")

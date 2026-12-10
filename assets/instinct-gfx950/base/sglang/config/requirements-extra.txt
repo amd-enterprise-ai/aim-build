@@ -1,0 +1,9 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+#
+# SPDX-License-Identifier: MIT
+
+# Extra deps for the SGLang base, installed after the core + family requirements so
+# SGLang keeps the versions it ships. The instinct lock pins an older huggingface-hub
+# than the SGLang image ships, and SGLang's transformers then fails to import. Keep
+# this equal to the upstream image's huggingface-hub; check it when base_tag changes.
+huggingface-hub==1.33.0

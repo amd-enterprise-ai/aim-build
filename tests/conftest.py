@@ -19,6 +19,30 @@ from aim_runtime.profile_validator import ProfileValidator
 
 
 # Common fixtures
+@pytest.fixture(autouse=True)
+def _no_ambient_image_architecture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inside an AIM image, AIM_UPSTREAM_IMAGE_REF limits which GPUs a profile may target.
+
+    The SGLang base images run this suite in their unit-test job, so without this every
+    test that validates a profile for another architecture would fail there only.
+    """
+    monkeypatch.delenv("AIM_UPSTREAM_IMAGE_REF", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_image_engine(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Inside an AIM image, AIM_ENGINE and the image's engines.yaml name the engine.
+
+    The base images run this suite in their unit-test job, so without this a test that
+    assumes vLLM would choose the image's engine and its harness there only. A test that
+    needs an image engine sets one itself.
+    """
+    import aim_runtime.config as runtime_config
+
+    monkeypatch.delenv("AIM_ENGINE", raising=False)
+    monkeypatch.setattr(runtime_config, "DEFAULT_CONFIG_PATH", str(tmp_path_factory.mktemp("no-image-config")))
+
+
 @pytest.fixture
 def project_root() -> Path:
     """Get the project root directory."""

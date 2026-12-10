@@ -6,7 +6,16 @@ SPDX-License-Identifier: MIT
 
 # AIM Runtime CLI
 
-The AIM runtime provides a command-line interface with the following subcommands:
+The AIM runtime provides a command-line interface with the following subcommands.
+
+**Global option:** `--engine <vllm|vllm_omni|sglang|bentoml>` selects the inference engine for every subcommand and
+overrides `AIM_ENGINE`. Without it, AIM uses `AIM_ENGINE`, then the engine of the image; see
+[Engine selection](environment_variables.md#engine-selection-aim_engine).
+
+```bash
+docker run ... aim-base:<tag> --engine vllm dry-run
+docker run ... aim-instinct-gfx942-sglang-base:<tag> --engine sglang dry-run
+```
 
 ## Serve (`serve`)
 
@@ -260,7 +269,7 @@ Checks belong to one of two scopes. `runtime` checks read the profile only, need
 | Check | Scope | Modality | Verifies |
 |-------|-------|----------|----------|
 | `profile_schema` | runtime | all | The profile validates against the Pydantic schema |
-| `engine_validation` | runtime | all | `engine_args` are accepted by vLLM's own argument parser |
+| `engine_validation` | runtime | all | `engine_args` are accepted by the profile engine's own argument parser (vLLM's or SGLang's) |
 | `api_health` | offline | all | The service is up and serving a model |
 | `warmup` | offline | all | The first inference succeeds |
 | `completions_endpoint` | offline | `generate` | `/v1/completions` is OpenAI-compatible |
@@ -320,7 +329,7 @@ docker run --rm aim-base:0.11 list-checks --output-format json
 Name                        Type           Scope      Applies to       Description
 ----------------------------------------------------------------------------------
 profile_schema              pass_fail      runtime    all              Pydantic schema validation
-engine_validation           pass_fail      runtime    all              vLLM-specific argument checks
+engine_validation           pass_fail      runtime    all              Engine argument checks
 api_health                  pass_fail      offline    all              Service serves a model
 warmup                      pass_fail      offline    all              First inference succeeds
 completions_endpoint        pass_fail      offline    generate         /v1/completions is OpenAI-compatible
@@ -331,7 +340,9 @@ embeddings_endpoint         pass_fail      offline    embed            /v1/embed
 
 ## Benchmark (`benchmark`)
 
-Runs a benchmark suite against an AIM inference service using `vllm bench serve`. If `--service-url` is omitted, the server is started automatically, benchmarked, and shut down on exit. Results are exported as JSON and CSV. Exit code is `0` on success, `1` on failure.
+Runs a benchmark suite against an AIM inference service with `vllm bench serve`, whatever engine serves the model, so every LLM engine is measured the same way. If `--service-url` is omitted, the server is started automatically, benchmarked, and shut down on exit. Results are exported as JSON and CSV. Exit code is `0` on success, `1` on failure.
+
+vLLM images run the `vllm` on `PATH`. Images whose serving environment has no vLLM (SGLang) carry a CPU-only vLLM in its own virtualenv, `/workspace/tools/bench-venv`, which the command uses when it is there. `AIM_BENCH_CLIENT_COMMAND` points it elsewhere, and `VLLM_BENCH_EXTRA_ARGS` adds arguments to the client.
 
 **Options:**
 - `--service-url <url>`: URL of a running AIM service (e.g. `http://localhost:8000`). If omitted, the server is started automatically.
@@ -344,7 +355,7 @@ Runs a benchmark suite against an AIM inference service using `vllm bench serve`
 
 | File | Contents |
 |------|----------|
-| `benchmark_results.json` | The suite's own results (`overall_success`, `benchmark_configs`). This is what `ci/benchmarking/parse_benchmark_results.py` reads. |
+| `benchmark_results.json` | The suite's own results (`overall_success`, `benchmark_configs`, and `bench_client`: the command and the version of the vLLM client that measured them). This is what `ci/benchmarking/parse_benchmark_results.py` reads. |
 | `benchmark_results.csv` | One row per benchmark configuration. The only source the async feedback workflow reads metrics from. |
 | `harness_benchmark_results.json` | The `HarnessResult` envelope (`success`, `summary`, `checks`, `metrics`, `artifacts`) that every harness returns. |
 
@@ -466,7 +477,7 @@ Images point the runtime at that virtualenv with `AIM_EVAL_BACKEND_COMMAND`. Set
 AIM_EVAL_BACKEND_COMMAND=lm_eval aim-runtime evaluate --service-url http://localhost:8000
 ```
 
-Shipping the backend is **opt in per base target**, via `install_evaluation_deps` at the top level of `assets/<accelerator>/base/config.yaml`, beside the `base_image:` block. The key has no effect inside `base_image:`, and a config that puts it there gets a warning. Images built without the opt-in serve normally and report one failed check naming the missing command, so a size-sensitive build can leave it out. `instinct` ships it today; see [`.github/README-CI.md`](../.github/README-CI.md) for the build-arg wiring.
+Shipping the backend is **opt in per base target**, via `install_evaluation_deps` at the top level of the target's `config.yaml` (`assets/<accelerator>/base/config.yaml`, or `assets/<accelerator>/base/<target>/config.yaml` for a named base target), beside the `base_image:` block. The key has no effect inside `base_image:`, and a config that puts it there gets a warning. Images built without the opt-in serve normally and report one failed check naming the missing command, so a size-sensitive build can leave it out. `instinct` ships it today; see [`.github/README-CI.md`](../.github/README-CI.md) for the build-arg wiring.
 
 ## Detect hardware (`detect-hardware`)
 

@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 BENTOML_HEALTH_ENDPOINT = "/healthz"
 BENTOML_PREDICT_ENDPOINT = "/predict"
+HEALTH_POLL_S = 2.0
 
 # Per-PDB payloads (output of build_of3_inputs.py) baked into the image by
 # the Dockerfile at /workspace/model/benchmarks/<pdb>/<pdb>.json.
@@ -314,7 +315,7 @@ class OpenFold3Harness(ModelHarness):
     def list_checks(self) -> list[CheckInfo]:
         return list(self.CHECKS)
 
-    def health_check(self, service_url: str, timeout_seconds: int = 60) -> bool:
+    def health_check(self, service_url: str, timeout_seconds: float = 60) -> bool:
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             try:
@@ -326,7 +327,8 @@ class OpenFold3Harness(ModelHarness):
                         return True
             except (HTTPError, URLError, OSError):
                 pass
-            time.sleep(2.0)
+            # Capped so a short timeout_seconds doesn't overshoot the deadline by a full poll interval.
+            time.sleep(min(HEALTH_POLL_S, max(0.0, deadline - time.monotonic())))
         return False
 
     def _overload_shed_check(self, service_url: str, config: HarnessConfig) -> CheckResult:

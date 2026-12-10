@@ -17,8 +17,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-import yaml
 
+from aim_common import yaml_io
 from aim_common.object_model import Modality
 from aim_runtime import benchmarking
 from aim_runtime.benchmark_suites import select_benchmark_suite
@@ -87,7 +87,14 @@ def _no_ambient_benchmark_env(monkeypatch):
     to reproduce a sweep would otherwise see the selection tests pass or fail on
     their shell rather than on the code.
     """
-    for name in ("VLLM_BENCH_EXTRA_ARGS", "ACTIVE_SUITE", "AIM_ACCELERATOR_TYPE", "AIM_PROFILE_ID", "PROFILE_ID"):
+    for name in (
+        "VLLM_BENCH_EXTRA_ARGS",
+        "ACTIVE_SUITE",
+        "AIM_ACCELERATOR_TYPE",
+        "AIM_PROFILE_ID",
+        "PROFILE_ID",
+        "AIM_BENCH_CLIENT_COMMAND",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -291,7 +298,7 @@ class TestSettingsValidatedAtConstruction:
     def _config_file(tmp_path, settings):
         config_path = tmp_path / "benchmark-config.yaml"
         config_path.write_text(
-            yaml.safe_dump({"active_config": "suite", "config_suites": {"suite": [[256, 256, 8, 80]]}, **settings}),
+            yaml_io.safe_dump({"active_config": "suite", "config_suites": {"suite": [[256, 256, 8, 80]]}, **settings}),
             encoding="utf-8",
         )
         return str(config_path)
@@ -332,7 +339,7 @@ class TestPoolingSuite:
     @staticmethod
     def _construct(tmp_path, engine_args, suites=None, modality=Modality.EMBED):
         config_path = tmp_path / "benchmark-config.yaml"
-        config_path.write_text(yaml.safe_dump(suites or TestPoolingSuite.SUITES), encoding="utf-8")
+        config_path.write_text(yaml_io.safe_dump(suites or TestPoolingSuite.SUITES), encoding="utf-8")
         return AIMBenchmark(
             service_url="http://localhost:8000",
             config_file=str(config_path),
@@ -447,7 +454,7 @@ class TestSuiteSelection:
     def _config_file(cls, tmp_path):
         config_path = tmp_path / "benchmark-config.yaml"
         config_path.write_text(
-            yaml.safe_dump(
+            yaml_io.safe_dump(
                 {
                     "active_config": "fallback",
                     "suite_selection": [
@@ -626,7 +633,7 @@ class TestLegacyCountSuiteMap:
             config["suite_selection"] = [{"suite": "by_rule", "match": {"accelerator_count": 2}}]
 
         config_path = tmp_path / "legacy-config.yaml"
-        config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        config_path.write_text(yaml_io.safe_dump(config), encoding="utf-8")
         return str(config_path)
 
     @classmethod
@@ -680,7 +687,7 @@ class TestLegacyCountSuiteMap:
             "config_suites": {name: [[isl, 256, 8, 80]] for name, isl in self.SUITE_MARKERS.items()},
         }
         config_path = tmp_path / "modern-config.yaml"
-        config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        config_path.write_text(yaml_io.safe_dump(config), encoding="utf-8")
 
         with caplog.at_level("WARNING", logger="aim_runtime.benchmark_suites"):
             with patch.dict("os.environ", {"AIM_PROFILE_ID": "vllm-mi300x-fp8-tp2-throughput"}):
@@ -710,3 +717,57 @@ class TestMetricParsing:
         parsed = AIMBenchmark._parse_benchmark_output(AIMBenchmark.__new__(AIMBenchmark), SERVING_BENCHMARK_RESULT)
 
         assert [key for key, value in parsed.items() if value is None] == []
+
+
+class TestBenchClientCommand:
+    """Every LLM engine is measured with ``vllm bench serve``; the image decides where it lives."""
+
+    @pytest.fixture
+    def in_image_client(self, monkeypatch, tmp_path):
+        client = tmp_path / "bench-venv" / "bin" / "vllm"
+        monkeypatch.setattr("aim_runtime.benchmarking.IN_IMAGE_BENCH_CLIENT_COMMAND", str(client))
+        return client
+
+    def test_vllm_on_path_by_default(self, in_image_client):
+        assert build_command()[:3] == ["vllm", "bench", "serve"]
+
+    def test_the_image_virtualenv_is_used_when_present(self, in_image_client):
+        in_image_client.parent.mkdir(parents=True)
+        in_image_client.touch()
+        assert build_command()[:3] == [str(in_image_client), "bench", "serve"]
+
+    def test_the_environment_override_wins(self, in_image_client, monkeypatch):
+        in_image_client.parent.mkdir(parents=True)
+        in_image_client.touch()
+        monkeypatch.setenv("AIM_BENCH_CLIENT_COMMAND", "uv run vllm")
+        assert build_command()[:5] == ["uv", "run", "vllm", "bench", "serve"]
+
+
+def _client_that_runs(tmp_path, script):
+    client = tmp_path / "vllm"
+    client.write_text(f"#!/bin/sh\n{script}\n")
+    client.chmod(0o755)
+    return str(client)
+
+
+class TestBenchClientVersion:
+    """Which vLLM client measured a run is recorded, because the client is not pinned to the engine."""
+
+    def test_the_version_is_the_one_the_client_reports(self, tmp_path):
+        assert benchmarking.bench_client_version([_client_that_runs(tmp_path, 'echo "0.34.0"')]) == "0.34.0"
+
+    def test_a_client_that_reports_no_version_gives_none(self, tmp_path):
+        assert benchmarking.bench_client_version([_client_that_runs(tmp_path, "exit 1")]) is None
+        assert benchmarking.bench_client_version([str(tmp_path / "missing")]) is None
+
+    def test_the_suite_records_the_client_and_its_version(self, tmp_path, monkeypatch):
+        client = _client_that_runs(tmp_path, 'echo "0.34.0"')
+        monkeypatch.setenv("AIM_BENCH_CLIENT_COMMAND", client)
+        benchmark = AIMBenchmark.__new__(AIMBenchmark)
+        benchmark.config = {"settings": {"service_host": "localhost", "service_port": 8000}, "benchmark_configs": []}
+        benchmark.profile_id = "p"
+
+        with patch.object(AIMBenchmark, "get_model_info", return_value=None):
+            results = benchmark.run_benchmark_suite()
+
+        assert results["bench_client"] == {"command": client, "version": "0.34.0"}

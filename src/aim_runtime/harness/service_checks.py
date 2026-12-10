@@ -11,8 +11,8 @@ from inside any AIM image without importing the ``ci`` package.
 
 The generation and capability checks need only the OpenAI API, so any harness
 that speaks it can reuse them. :func:`check_pooling_endpoint` also calls vLLM's
-own pooling endpoints (``/classify``, ``/pooling``). ``VLLMHarness`` orchestrates
-them.
+own pooling endpoints (``/classify``, ``/pooling``). ``OpenAICompatibleHarness``
+orchestrates them for the shipped LLM harnesses.
 
 Severity follows CI: behavioural quirks are warnings that still pass (a model
 declining to call an offered tool, or calling one when it shouldn't), while
@@ -40,8 +40,10 @@ from typing import Any, Literal
 import requests
 from pydantic import BaseModel, ValidationError
 
+from aim_common import Engine
 from aim_common.object_model import Modality
-from aim_runtime.harness import CheckResult, failed, passed
+from aim_runtime.engines import engine_class_for
+from aim_runtime.harness import CheckResult, failed, passed, skipped
 from aim_runtime.pooling import POOLING_ENDPOINTS
 
 logger = logging.getLogger(__name__)
@@ -50,7 +52,7 @@ logger = logging.getLogger(__name__)
 MAX_WARMUP_TIME_DEFAULT = 300
 
 #: Per-request timeout (seconds) for the behavioural checks below. Only applies
-#: when a caller doesn't pass one; ``VLLMHarness`` always forwards the run's
+#: when a caller doesn't pass one; ``OpenAICompatibleHarness`` always forwards the run's
 #: ``--timeout`` so a single flag governs readiness, warmup, and these requests.
 SERVICE_CHECK_TIMEOUT_DEFAULT = 120.0
 
@@ -220,6 +222,8 @@ class HealthProbe:
     check: CheckResult
     model_id: str | None = None
     ready_time_seconds: float | None = None
+    #: ``owned_by`` of the served model in ``/v1/models``; vLLM and SGLang name themselves there.
+    served_by: str | None = None
 
 
 @dataclass
@@ -270,6 +274,7 @@ def probe_api_health(
                     ),
                     model_id=model_id,
                     ready_time_seconds=ready,
+                    served_by=models[0].get("owned_by"),
                 )
             last_error = "/v1/models served no models"
         except ServiceError as exc:
@@ -701,15 +706,23 @@ _CHOICE_LABELS = ("positive", "negative")
 
 
 def check_structured_output_choice(
-    service_url: str, model_id: str, timeout: float = SERVICE_CHECK_TIMEOUT_DEFAULT
+    service_url: str,
+    model_id: str,
+    timeout: float = SERVICE_CHECK_TIMEOUT_DEFAULT,
+    *,
+    engine: str,
 ) -> CheckResult:
     """Verify a constrained-choice request answers with one of the offered labels.
 
-    ``structured_outputs`` goes on the request body directly. CI nests it under
-    ``extra_body``, which is an OpenAI *client* convention the server never sees,
-    so there the constraint silently does nothing and the check only passes when
-    the model happens to reply with a bare label.
+    OpenAI's API has no choice constraint, so the serving ``engine`` supplies its
+    own request fields. They go on the request body directly: ``extra_body`` is
+    an OpenAI *client* convention the server never sees, and there the constraint
+    would silently do nothing, passing only when the model happens to reply with
+    a bare label.
     """
+    constraint = engine_class_for(Engine(engine)).choice_constraint(_CHOICE_LABELS)
+    if constraint is None:
+        return skipped("structured_output_choice", f"The {engine} engine has no constrained-choice request")
     try:
         body = _chat(
             service_url,
@@ -717,7 +730,7 @@ def check_structured_output_choice(
             [{"role": "user", "content": "Classify this sentiment: the product is great!"}],
             timeout,
             temperature=0.0,
-            structured_outputs={"choice": list(_CHOICE_LABELS)},
+            **constraint,
         )
     except ServiceError as exc:
         return failed("structured_output_choice", str(exc))

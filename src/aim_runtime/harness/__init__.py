@@ -6,9 +6,9 @@
 ModelHarness — abstract base class for model validation, benchmarking, and evaluation.
 
 Each AIM image ships a concrete harness implementation. Standard vLLM/VLM models
-use VLLMHarness (shipped with aim-runtime). Specialized models (BentoML, custom
-engines) subclass ModelHarness in ``image/src/harness.py`` within their asset
-directory.
+use VLLMHarness and SGLang models use SglangHarness, both shipped with aim-runtime
+(``aim_runtime.harness.registry``). Specialized models (BentoML, custom engines)
+subclass ModelHarness in ``image/src/harness.py`` within their asset directory.
 
 The entrypoint CLI discovers the active harness via
 :func:`aim_runtime.harness.discovery.discover_harness` and dispatches
@@ -371,8 +371,9 @@ class ModelHarness(ABC):
     Harness selection is per-engine: the entrypoint resolves the active profile,
     determines its engine, and dispatches to the corresponding harness.
 
-    Standard vLLM/VLM engines use :class:`VLLMHarness` (shipped with aim-runtime).
-    Specialized engines subclass this in ``image/src/harness.py``.
+    Standard vLLM/VLM engines use :class:`VLLMHarness` and SGLang uses
+    :class:`SglangHarness` (both shipped with aim-runtime). Specialized engines
+    subclass this in ``image/src/harness.py``.
     """
 
     @abstractmethod

@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 HEALTH_ENDPOINT = "/health"
 INFERENCE_ENDPOINT = "/v1/inference"
+HEALTH_POLL_S = 2.0
 
 EMBEDDING_DIM = 1536
 MODEL_ID = "bioptimus/H-optimus-0"
@@ -314,7 +315,8 @@ class HOptimus0Harness(ModelHarness):
             except (HTTPError, URLError, OSError) as exc:
                 # Service not up yet; keep polling until the deadline.
                 logger.debug("Health probe %s failed, retrying: %s", HEALTH_ENDPOINT, exc)
-            time.sleep(2.0)
+            # Capped so a short timeout_seconds doesn't overshoot the deadline by a full poll interval.
+            time.sleep(min(HEALTH_POLL_S, max(0.0, deadline - time.monotonic())))
         return False
 
     def validate(self, config: HarnessConfig) -> HarnessResult:

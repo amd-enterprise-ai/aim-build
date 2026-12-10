@@ -25,6 +25,8 @@ from typing import Iterable, List, Optional, Pattern, Sequence, Tuple
 import click
 import yaml
 
+from aim_common import yaml_io
+
 from .asset_utils import (
     DEFAULT_ASSETS_ROOT,
     ENGINE_LEAF_DIRNAME,
@@ -272,7 +274,7 @@ def find_canonical_name_mismatch(path: Path, assets_root: Optional[str] = None) 
     if len(parts) != 3 or parts[1] in {"base", "engines", ENGINE_LEAF_DIRNAME, MODEL_LEAF_DIRNAME}:
         return []
 
-    metadata = yaml.safe_load(path.read_text(encoding="utf-8"))
+    metadata = yaml_io.safe_load(path.read_text(encoding="utf-8"))
     actual = metadata.get("com", {}).get("amd", {}).get("aim", {}).get("model", {}).get("canonicalName")
     expected = f"{parts[1]}/{parts[2]}"
     if actual != expected:
@@ -352,7 +354,7 @@ def check_profile_env_vars_no_secrets_command(files: Sequence[Path], assets_path
     hits: List[str] = []
     for path in targets:
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            doc = yaml_io.safe_load(path.read_text(encoding="utf-8")) or {}
         except yaml.YAMLError:
             continue
         env_vars = doc.get("env_vars") or {}
